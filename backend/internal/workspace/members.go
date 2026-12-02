@@ -204,7 +204,7 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 		for rows.Next() {
 			m, _, err := scanAllowance(rows)
 			if err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			out.Members = append(out.Members, m)
