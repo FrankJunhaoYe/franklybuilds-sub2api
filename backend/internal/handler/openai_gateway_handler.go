@@ -2792,8 +2792,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = inflightCtx
 	workspaceMember := apiKey.User.IsWorkspaceMember()
 	var workspaceTurnHolds sync.Map
+	takeWorkspaceTurnHold := func(turn int) *service.InflightReservation {
+		value, _ := workspaceTurnHolds.LoadAndDelete(turn)
+		reservation, _ := value.(*service.InflightReservation)
+		return reservation
+	}
 	defer workspaceTurnHolds.Range(func(_, value any) bool {
-		value.(*service.InflightReservation).HandlerDone()
+		if reservation, ok := value.(*service.InflightReservation); ok {
+			reservation.HandlerDone()
+		}
 		return true
 	})
 
@@ -3142,8 +3149,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						_, _, message, _ := billingErrorDetails(err)
 						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, err)
 					}
-					if previous, ok := workspaceTurnHolds.LoadAndDelete(turn); ok {
-						previous.(*service.InflightReservation).HandlerDone()
+					if previous := takeWorkspaceTurnHold(turn); previous != nil {
+						previous.HandlerDone()
 					}
 					turnCtx, _, err := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(model, payload))
 					if err != nil {
@@ -3234,8 +3241,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if turn == 1 && result != nil && turnErr == nil {
 						defer inflightDone()
 					}
-					if held, ok := workspaceTurnHolds.LoadAndDelete(turn); ok {
-						reservation := held.(*service.InflightReservation)
+					if reservation := takeWorkspaceTurnHold(turn); reservation != nil {
 						recordCtx = service.WithInflightReservation(ctx, reservation)
 						defer reservation.HandlerDone()
 					}
