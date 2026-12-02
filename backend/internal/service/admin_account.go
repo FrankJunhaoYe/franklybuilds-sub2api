@@ -451,6 +451,9 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 		return nil, ErrUpstreamBillingGroupSyncRequiresProbe
 	}
 	rateSync := input.RateSyncEnabled != nil && *input.RateSyncEnabled
+	if rateSync && input.ProbeEnabled != nil && !*input.ProbeEnabled {
+		return nil, infraerrors.BadRequest("UPSTREAM_BILLING_RATE_SYNC_REQUIRES_PROBE", "upstream billing rate sync requires upstream billing probe")
+	}
 	if rateSync || groupSync || (input.ProbeEnabled != nil && *input.ProbeEnabled) {
 		if !isUpstreamBillingProbeAccount(account) {
 			return nil, ErrUpstreamBillingProbeAccountInvalid
