@@ -58,6 +58,7 @@ export interface ResearchOverview extends ResearchWorkspace {
   month: string
   used: number
   remaining: number
+  owner_balance: number
   month_tokens: number
   month_requests: number
   month_missing_token_requests: number

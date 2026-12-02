@@ -11,7 +11,6 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/shopspring/decimal"
 )
 
 var (
@@ -19,6 +18,7 @@ var (
 	ErrBudget   = infraerrors.Conflict("WORKSPACE_BUDGET_EXCEEDED", "额度超出可分配预算")
 	ErrWeekly   = infraerrors.TooManyRequests("WORKSPACE_WEEKLY_LIMIT", "成员已达到本周限额")
 	ErrMonthly  = infraerrors.TooManyRequests("WORKSPACE_MONTHLY_LIMIT", "成员已达到本月限额")
+	ErrWallet   = infraerrors.TooManyRequests("WORKSPACE_OWNER_BALANCE", "课题组负责人余额不足，请先充值")
 	ErrBalance  = infraerrors.TooManyRequests("WORKSPACE_BALANCE", "成员可用额度不足")
 	ErrPool     = infraerrors.TooManyRequests("WORKSPACE_POOL_EXHAUSTED", "课题组本月预算已用完")
 	ErrInactive = infraerrors.Forbidden("WORKSPACE_MEMBER_INACTIVE", "课题组成员已停用")
@@ -49,7 +49,7 @@ type CreateInput struct {
 	Name          string  `json:"name" binding:"required,max=80"`
 	MonthlyBudget float64 `json:"monthly_budget" binding:"gt=0,lte=1000000"`
 	ProjectBudget float64 `json:"project_budget" binding:"gte=0"`
-	GroupIDs      []int64 `json:"group_ids" binding:"required,min=1,max=30,dive,gt=0"`
+	GroupIDs      []int64 `json:"group_ids" binding:"max=30,dive,gt=0"`
 }
 
 type Group struct {
@@ -87,18 +87,21 @@ type Allowance struct {
 	Weekly  float64
 	Monthly float64
 	Pool    float64
+	Wallet  float64
 	Active  bool
 }
 
 func (a Allowance) Available() float64 {
-	funded, _ := decimal.NewFromFloat(a.Base).Add(decimal.NewFromFloat(a.Project)).Float64()
-	return max(0, min(funded, a.Weekly, a.Monthly, a.Pool))
+	available, _ := a.availableAfterReservations(reservations{}).Float64()
+	return available
 }
 
 func (a Allowance) Check() error {
 	switch {
 	case !a.Active:
 		return ErrInactive
+	case a.Wallet <= 0:
+		return ErrWallet
 	case a.Pool <= 0:
 		return ErrPool
 	case a.Weekly <= 0:
@@ -137,6 +140,7 @@ type Overview struct {
 	Workspace
 	Month                     string   `json:"month"`
 	Used                      float64  `json:"used"`
+	OwnerBalance              float64  `json:"owner_balance"`
 	Remaining                 float64  `json:"remaining"`
 	BaseUnallocated           float64  `json:"base_unallocated"`
 	ProjectUnallocated        float64  `json:"project_unallocated"`
@@ -238,7 +242,21 @@ func (s *Store) List(ctx context.Context, ownerID int64) ([]Workspace, error) {
 	return out, rows.Err()
 }
 
-const supportedGroups = `g.deleted_at IS NULL AND g.status = 'active' AND g.subscription_type = 'standard' AND g.platform IN ('openai','anthropic','composite')`
+const supportedGroups = `g.deleted_at IS NULL AND g.status = 'active' AND g.subscription_type = 'standard'`
+
+// Match User.CanBindGroup for the owner. An explicit workspace list can further
+// restrict the owner's group permissions. An empty list follows them dynamically.
+const workspaceGroupAccess = `owner.deleted_at IS NULL AND owner.status = 'active'
+	AND (
+		(NOT g.is_exclusive AND NOT owner.restrict_public_groups) OR EXISTS (
+			SELECT 1 FROM user_allowed_groups ag WHERE ag.user_id = owner.id AND ag.group_id = g.id
+		)
+	)
+	AND (
+		NOT EXISTS (SELECT 1 FROM research_workspace_groups wg WHERE wg.workspace_id = w.id) OR EXISTS (
+			SELECT 1 FROM research_workspace_groups wg WHERE wg.workspace_id = w.id AND wg.group_id = g.id
+		)
+	)`
 
 func (s *Store) Groups(ctx context.Context) ([]Group, error) {
 	return listGroups(ctx, s.db, 0)
@@ -249,7 +267,8 @@ func listGroups(ctx context.Context, q queryer, id int64) ([]Group, error) {
 		SELECT g.id, g.name, g.platform, g.allow_image_generation
 		FROM groups g
 		WHERE `+supportedGroups+` AND ($1 = 0 OR EXISTS(
-			SELECT 1 FROM research_workspace_groups w WHERE w.group_id = g.id AND w.workspace_id = $1
+			SELECT 1 FROM research_workspaces w JOIN users owner ON owner.id = w.owner_id
+			WHERE w.id = $1 AND `+workspaceGroupAccess+`
 		)) ORDER BY g.name, g.id
 	`, id)
 	if err != nil {

@@ -51,10 +51,12 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	group := mustCreateGroup(t, client, &service.Group{
 		Name: "research-" + suffix, Platform: service.PlatformOpenAI,
 	})
+	restrictedGroup := mustCreateGroup(t, client, &service.Group{
+		Name: "research-restricted-" + suffix, Platform: service.PlatformGemini, IsExclusive: true,
+	})
 	store := workspace.NewStore(db)
 	space, err := store.Create(ctx, workspace.CreateInput{
 		OwnerEmail: owner.Email, Name: "Research", MonthlyBudget: 10, ProjectBudget: 2,
-		GroupIDs: []int64{group.ID},
 	})
 	require.NoError(t, err)
 	memberID, err := store.SaveMember(ctx, owner.ID, space.ID, 0, workspace.MemberInput{
@@ -77,6 +79,19 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 
 	key, err := store.IssueKey(ctx, owner.ID, space.ID, memberID, group.ID, "research test")
 	require.NoError(t, err)
+	_, err = store.IssueKey(ctx, owner.ID, space.ID, memberID, restrictedGroup.ID, "restricted")
+	require.ErrorIs(t, err, workspace.ErrNotFound)
+	_, err = db.ExecContext(ctx, "INSERT INTO user_allowed_groups (user_id, group_id) VALUES ($1, $2)", owner.ID, restrictedGroup.ID)
+	require.NoError(t, err)
+	restrictedKey, err := store.IssueKey(ctx, owner.ID, space.ID, memberID, restrictedGroup.ID, "restricted")
+	require.NoError(t, err)
+	_, err = store.Allowance(ctx, memberID, restrictedKey.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "DELETE FROM user_allowed_groups WHERE user_id = $1 AND group_id = $2", owner.ID, restrictedGroup.ID)
+	require.NoError(t, err)
+	_, err = store.Allowance(ctx, memberID, restrictedKey.ID)
+	require.ErrorIs(t, err, workspace.ErrGroup)
+
 	reservationID := "research-reservation-" + suffix
 	allowed, _, err := store.ReserveInflightBalance(ctx, memberID, reservationID, 3, 0, time.Minute)
 	require.NoError(t, err)
@@ -93,6 +108,7 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	result, err := billing.Apply(ctx, charge)
 	require.NoError(t, err)
 	require.True(t, result.Applied)
+	require.Equal(t, owner.ID, result.WorkspaceBalanceOwnerID)
 	require.False(t, result.BalanceOverdrafted)
 	duplicate, err := billing.Apply(ctx, charge)
 	require.NoError(t, err)
@@ -102,7 +118,13 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	var balance float64
 	require.NoError(t, db.QueryRowContext(ctx,
 		"SELECT balance FROM users WHERE id = $1", owner.ID).Scan(&balance))
-	require.Equal(t, 20.0, balance)
+	require.Equal(t, 17.0, balance)
+	require.NoError(t, db.QueryRowContext(ctx,
+		"SELECT balance FROM users WHERE id = $1", memberID).Scan(&balance))
+	require.Zero(t, balance)
+	ownerOverview, err := store.Overview(ctx, owner.ID, space.ID)
+	require.NoError(t, err)
+	require.Equal(t, 17.0, ownerOverview.OwnerBalance)
 	overview, err := store.MemberWebOverview(ctx, login.AccessToken)
 	require.NoError(t, err)
 	require.Equal(t, 1.0, overview.Member.Available)
@@ -112,6 +134,56 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	require.Len(t, usage, 1)
 	require.NotNil(t, usage[0].TotalTokens)
 	require.EqualValues(t, 40, *usage[0].TotalTokens)
+
+	// An owner can manage multiple workspaces, all spending the same wallet.
+	secondSpace, err := store.Create(ctx, workspace.CreateInput{
+		OwnerEmail: owner.Email, Name: "Another workspace", MonthlyBudget: 10,
+		GroupIDs: []int64{group.ID},
+	})
+	require.NoError(t, err)
+	secondMember, err := store.SaveMember(ctx, owner.ID, secondSpace.ID, 0, workspace.MemberInput{
+		Name: "Second member", BaseLimit: 4,
+	})
+	require.NoError(t, err)
+	secondKey, err := store.IssueKey(ctx, owner.ID, secondSpace.ID, secondMember, group.ID, "second key")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "INSERT INTO user_allowed_groups (user_id, group_id) VALUES ($1, $2)", owner.ID, restrictedGroup.ID)
+	require.NoError(t, err)
+	_, err = store.IssueKey(ctx, owner.ID, secondSpace.ID, secondMember, restrictedGroup.ID, "restricted")
+	require.ErrorIs(t, err, workspace.ErrNotFound)
+
+	_, err = db.ExecContext(ctx, "UPDATE users SET balance = 3 WHERE id = $1", owner.ID)
+	require.NoError(t, err)
+	otherReservation := "other-workspace-" + suffix
+	allowed, _, err = store.ReserveInflightBalance(ctx, memberID, otherReservation, 1, 0, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	_, _, err = store.ReserveInflightBalance(ctx, secondMember, "wallet-limit-"+suffix, 3, 0, time.Minute)
+	require.ErrorIs(t, err, workspace.ErrWallet)
+	allowed, _, err = store.ReserveInflightBalance(ctx, secondMember, reservationID, 2, 0, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	charge = &service.UsageBillingCommand{
+		RequestID: "research-usage-2-" + suffix, APIKeyID: secondKey.ID, UserID: secondMember,
+		Model: "gpt-test", BalanceCost: 3, WorkspaceMember: true, WorkspaceReservationID: reservationID,
+	}
+	result, err = billing.Apply(ctx, charge)
+	require.NoError(t, err)
+	require.True(t, result.BalanceOverdrafted)
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT balance FROM users WHERE id = $1", owner.ID).Scan(&balance))
+	require.Equal(t, 1.0, balance)
+	require.NoError(t, store.ReleaseInflightBalance(ctx, memberID, otherReservation))
+
+	_, err = db.ExecContext(ctx, "UPDATE users SET balance = 0 WHERE id = $1", owner.ID)
+	require.NoError(t, err)
+	allowance, err := store.Allowance(ctx, secondMember, secondKey.ID)
+	require.NoError(t, err)
+	require.ErrorIs(t, allowance.Check(), workspace.ErrWallet)
+	_, err = db.ExecContext(ctx, "UPDATE users SET balance = balance + 5 WHERE id = $1", owner.ID)
+	require.NoError(t, err)
+	allowance, err = store.Allowance(ctx, secondMember, secondKey.ID)
+	require.NoError(t, err)
+	require.NoError(t, allowance.Check())
 
 	require.NoError(t, store.SetActive(ctx, owner.ID, space.ID, memberID, false))
 	_, err = store.MemberWebOverview(ctx, session.AccessToken)

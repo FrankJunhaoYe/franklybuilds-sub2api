@@ -59,13 +59,6 @@ func (s *Store) SaveMember(ctx context.Context, ownerID, id, userID int64, in Me
 			INSERT INTO research_members(workspace_id,user_id,name,base_limit,weekly_limit,monthly_limit)
 			VALUES ($1,$2,$3,$4,$5,$6)
 		`, id, userID, in.Name, in.BaseLimit, in.WeeklyLimit, in.MonthlyLimit)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO user_allowed_groups(user_id, group_id)
-			SELECT $2, group_id FROM research_workspace_groups WHERE workspace_id = $1
-		`, id, userID)
 		return err
 	})
 	return userID, err
@@ -132,9 +125,11 @@ func (s *Store) IssueKey(ctx context.Context, ownerID, id, userID, groupID int64
 		err = tx.QueryRowContext(ctx, `
 			INSERT INTO api_keys(user_id,key,name,group_id)
 			SELECT m.user_id,$4,$5,g.id
-			FROM research_members m JOIN research_workspace_groups w ON w.workspace_id=m.workspace_id
-			JOIN groups g ON g.id=w.group_id
-			WHERE m.workspace_id=$1 AND m.user_id=$2 AND w.group_id=$3 AND m.active AND `+supportedGroups+`
+			FROM research_members m JOIN research_workspaces w ON w.id = m.workspace_id
+			JOIN users owner ON owner.id = w.owner_id
+			JOIN groups g ON g.id = $3
+			WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.active
+				AND `+supportedGroups+` AND `+workspaceGroupAccess+`
 			RETURNING id
 		`, id, userID, groupID, out.Key, out.Name).Scan(&out.ID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -191,7 +186,10 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 		if err != nil {
 			return err
 		}
-		out.Remaining = w.MonthlyBudget - out.Used
+		if err := tx.QueryRowContext(ctx, `SELECT balance FROM users WHERE id = $1`, ownerID).Scan(&out.OwnerBalance); err != nil {
+			return err
+		}
+		out.Remaining = max(0, min(w.MonthlyBudget-out.Used, out.OwnerBalance))
 		out.Groups, err = listGroups(ctx, tx, id)
 		if err != nil {
 			return err

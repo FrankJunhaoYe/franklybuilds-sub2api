@@ -92,6 +92,8 @@ git diff --stat origin/main...origin/feature/frankly-warm-theme
 
 ## 必须保留的定制与接入点
 
+- 课题组成员的调用从负责人钱包扣费，模型分组使用负责人的实时授权。保留成员和组限额、跨组在途预留以及扣费与用量写入的幂等事务。见 [课题组钱包和模型分组](docs/research-workspaces.md)。
+
 当前必须保留的定制包括：
 
 - 账号质量检测复用账号管理的定时测试面板。升级时保留每条规则的模型判定历史、独立隔离归属、过期任务写入保护，以及 Redis 调度快照中的质量状态。见 [账号质量规则](docs/account-quality.md)。

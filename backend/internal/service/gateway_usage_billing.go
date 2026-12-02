@@ -412,6 +412,16 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 	}
 
+	if ownerID := result.WorkspaceBalanceOwnerID; ownerID > 0 {
+		if deps.billingCacheService != nil {
+			if err := deps.billingCacheService.InvalidateUserBalance(billingCtx, ownerID); err != nil {
+				slog.Warn("invalidate workspace owner balance cache failed", "user_id", ownerID, "error", err)
+			}
+		}
+		if invalidator, ok := p.APIKeyService.(interface{ InvalidateAuthCacheByUserID(context.Context, int64) }); ok {
+			invalidator.InvalidateAuthCacheByUserID(billingCtx, ownerID)
+		}
+	}
 	finalizePostUsageBilling(billingCtx, p, deps, result)
 	return true, nil
 }
