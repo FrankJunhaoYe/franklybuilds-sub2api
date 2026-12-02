@@ -178,6 +178,9 @@ func scanAllowance(row scanner) (Member, Allowance, error) {
 	var a Allowance
 	err := row.Scan(&m.ID, &m.Name, &m.Active, &m.BaseLimit, &m.WeeklyLimit, &m.MonthlyLimit,
 		&m.WeekUsed, &m.MonthUsed, &a.Base, &a.Project, &a.Weekly, &a.Monthly, &a.Pool)
+	if err == nil {
+		m.LoginCode = loginCode(m.ID)
+	}
 	a.Active = m.Active
 	if m.Active {
 		m.Available = a.Available()

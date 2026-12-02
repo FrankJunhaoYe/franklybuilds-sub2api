@@ -23,6 +23,7 @@ export interface ResearchMemberInput {
 
 export interface ResearchMember extends ResearchMemberInput {
   id: number
+  login_code: string
   active: boolean
   available: number
   week_used: number
@@ -92,6 +93,12 @@ export interface ResearchKey {
   key?: string
 }
 
+export interface ResearchMemberInvite {
+  login_code: string
+  invite_token: string
+  expires_at: string
+}
+
 export interface ResearchCreateInput {
   owner_email: string
   name: string
@@ -116,6 +123,8 @@ export const researchWorkspaces = {
     member ? apiClient.put(members(workspace, member), input) : apiClient.post(members(workspace), input),
   setActive: (workspace: number, member: number, active: boolean) =>
     apiClient.put(members(workspace, member) + '/status', { active }),
+  invite: (workspace: number, member: number) =>
+    apiClient.post<ResearchMemberInvite>(members(workspace, member) + '/invite').then(({ data }) => data),
   keys: (workspace: number, member: number) =>
     apiClient.get<ResearchKey[]>(members(workspace, member) + '/keys').then(({ data }) => data),
   issueKey: (workspace: number, member: number, input: { name: string; group_id: number }) =>

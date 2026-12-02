@@ -8,6 +8,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	ratelimit "github.com/Wei-Shaw/sub2api/internal/middleware"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -130,6 +131,16 @@ func registerRoutes(
 		workspaces := v1.Group("/research-workspaces", gin.HandlerFunc(jwtAuth),
 			middleware2.BackendModeUserGuard(settingService), panelRateLimiter.Global(), gin.HandlerFunc(auditLog))
 		h.Workspace.Register(workspaces)
+		members := v1.Group("/research-member", func(c *gin.Context) {
+			c.Header("Cache-Control", "no-store")
+			c.Set("auth_method", "research_member")
+			c.Next()
+		}, middleware2.BackendModeUserGuard(settingService), panelRateLimiter.PublicIP(), gin.HandlerFunc(auditLog))
+		limiter := ratelimit.NewRateLimiter(redisClient)
+		strict := ratelimit.RateLimitOptions{FailureMode: ratelimit.RateLimitFailClose, IPv6PrefixBits: 64}
+		h.Workspace.RegisterMemberWeb(members,
+			limiter.LimitWithOptions("research-member-activate", 10, time.Minute, strict),
+			limiter.LimitWithOptions("research-member-login", 20, time.Minute, strict))
 	}
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter)

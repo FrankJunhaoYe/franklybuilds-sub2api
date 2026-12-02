@@ -120,29 +120,7 @@
             </form>
             <p v-if="usageLoading && !usage.length" class="px-4 pb-4 text-sm" role="status">{{ t('common.loading') }}</p>
             <p v-else-if="!usage.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noUsage') }}</p>
-            <div v-else class="overflow-x-auto">
-              <table class="workspace-table">
-                <thead><tr><th>{{ tr('date') }}</th><th>{{ tr('member') }}</th><th>{{ tr('model') }}</th><th>{{ tr('keyName') }}</th><th>Token</th><th>{{ tr('usageCost') }}</th></tr></thead>
-                <tbody><tr v-for="row in usage" :key="row.id">
-                  <td>{{ beijingTime(row.created_at) }}</td><td>{{ row.member }}</td>
-                  <td class="font-medium">{{ row.model }}</td><td>{{ row.key_name || '—' }}</td>
-                  <td class="tabular-nums">
-                    <template v-if="row.total_tokens != null">
-                      <span class="font-medium">{{ formatCount(row.total_tokens) }}</span>
-                      <span class="mt-0.5 flex flex-wrap gap-x-2 text-xs text-gray-500 dark:text-dark-400">
-                        <span v-if="row.input_tokens != null">{{ tr('inputTokens') }} {{ formatCount(row.input_tokens) }}</span>
-                        <span v-if="row.output_tokens != null">{{ tr('outputTokens') }} {{ formatCount(row.output_tokens) }}</span>
-                        <span v-if="row.cache_read_tokens">{{ tr('cacheReadTokens') }} {{ formatCount(row.cache_read_tokens) }}</span>
-                        <span v-if="row.cache_creation_tokens">{{ tr('cacheCreationTokens') }} {{ formatCount(row.cache_creation_tokens) }}</span>
-                      </span>
-                    </template>
-                    <span v-else class="text-xs text-gray-500 dark:text-dark-400">{{ tr('missingTokens') }}</span>
-                    <span v-if="row.image_count" class="block text-xs text-gray-500 dark:text-dark-400">{{ countLabel('imageCount', row.image_count) }}</span>
-                  </td>
-                  <td class="whitespace-nowrap tabular-nums">{{ chargeMoney(row.amount) }}</td>
-                </tr></tbody>
-              </table>
-            </div>
+            <ResearchUsageTable v-else :rows="usage" show-member />
             <button v-if="hasMoreUsage" type="button" class="btn btn-secondary btn-sm m-4" :disabled="usageLoading" @click="loadUsage(true)">{{ tr('more') }}</button>
           </section>
 
@@ -228,6 +206,21 @@
           <button type="button" class="btn btn-secondary btn-sm" @click="openMember(selectedMember)">{{ tr('editMember') }}</button>
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="toggleMember">{{ tr(selectedMember.active ? 'pause' : 'resume') }}</button>
         </div>
+        <section v-if="selectedMember.active" class="space-y-2 border-b border-gray-100 pb-4 dark:border-dark-700">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-semibold">{{ tr('memberWebAccess') }}</h3>
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="issueMemberInvite">{{ tr('createInvite') }}</button>
+          </div>
+          <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('inviteHelp') }}</p>
+          <p v-if="selectedMember.login_code" class="text-sm">{{ tr('loginCode') }} <strong class="font-mono">{{ selectedMember.login_code }}</strong></p>
+          <div v-if="inviteInfo" class="space-y-2 rounded-lg bg-primary-50 p-3 dark:bg-primary-900/20">
+            <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('researchWorkspace.inviteExpiry', { date: dateFormat.format(new Date(inviteInfo.expires_at)) }) }}</p>
+            <div class="flex items-center gap-2">
+              <input class="input !w-full min-w-0 font-mono" :value="inviteLink" readonly :aria-label="tr('inviteLink')" />
+              <button type="button" class="btn btn-secondary shrink-0" @click="copyInvite">{{ tr('copy') }}</button>
+            </div>
+          </div>
+        </section>
         <h3 class="font-semibold">{{ tr('keys') }}</h3>
         <p v-if="!keys.length" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noKeys') }}</p>
         <ul v-else class="divide-y divide-gray-100 dark:divide-dark-700">
@@ -258,17 +251,20 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import ResearchUsageTable from '@/components/user/ResearchUsageTable.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import {
   researchWorkspaces as api, type ResearchCharge, type ResearchCreateInput, type ResearchGrant,
-  type ResearchGrantInput, type ResearchGroup, type ResearchKey, type ResearchMember, type ResearchMemberInput,
+  type ResearchGrantInput, type ResearchGroup, type ResearchKey, type ResearchMember, type ResearchMemberInput, type ResearchMemberInvite,
   type ResearchOverview, type ResearchSchedule, type ResearchWorkspace
 } from '@/api/researchWorkspaces'
 
 const { t } = useI18n()
+const router = useRouter()
 const tr = (key: string) => t('researchWorkspace.' + key)
 const app = useAppStore()
 const authStore = useAuthStore()
@@ -288,6 +284,13 @@ const grantForm = reactive<Omit<ResearchGrantInput, 'user_id'> & { user_id: numb
 const keyForm = reactive<{ name: string; group_id: number | '' }>({ name: '', group_id: '' })
 const keys = ref<ResearchKey[]>([])
 const issuedKey = ref('')
+const inviteInfo = ref<ResearchMemberInvite>()
+const inviteLink = computed(() => {
+  if (!inviteInfo.value) return ''
+  const url = new URL(router.resolve({ name: 'ResearchMember' }).href, window.location.origin)
+  url.hash = new URLSearchParams({ invite: inviteInfo.value.invite_token }).toString()
+  return url.href
+})
 const activeMembers = computed(() => overview.value?.members.filter(member => member.active) ?? [])
 const memberOrder = ref<'cost' | 'tokens'>('cost')
 const sortedMembers = computed(() => [...(overview.value?.members ?? [])].sort((left, right) => {
@@ -316,7 +319,6 @@ const countLabel = (key: string, count: number) => t('researchWorkspace.' + key,
 const tokenLabel = (tokens: number, missing: number) => missing && !tokens
   ? tr('missingTokens')
   : countLabel(missing ? 'partialTokens' : 'tokenCount', tokens)
-const beijingTime = (date: string) => dateFormat.format(new Date(date))
 
 function errorMessage(error: unknown, fallback = tr('error')) {
   if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') return error.message
@@ -407,6 +409,7 @@ function closeDialog() {
   dialog.value = undefined
   dialogError.value = ''
   issuedKey.value = ''
+  inviteInfo.value = undefined
 }
 
 async function execute(work: () => Promise<void>) {
@@ -445,6 +448,7 @@ function createWorkspace() {
 function openMember(member?: ResearchMember) {
   dialogError.value = ''
   issuedKey.value = ''
+  inviteInfo.value = undefined
   selectedMember.value = member
   Object.assign(memberForm, {
     name: member?.name ?? '', base_limit: member?.base_limit ?? 0,
@@ -496,6 +500,7 @@ function confirmCancel(row: ResearchGrant) {
 
 function openManage(member: ResearchMember) {
   issuedKey.value = ''
+  inviteInfo.value = undefined
   keys.value = []
   selectedMember.value = member
   keyForm.name = ''
@@ -509,9 +514,26 @@ function toggleMember() {
     const member = selectedMember.value
     if (!member) return
     await api.setActive(workspaceID.value, member.id, !member.active)
+    inviteInfo.value = undefined
     await refresh()
     selectedMember.value = overview.value?.members.find(item => item.id === member.id)
   })
+}
+
+function issueMemberInvite() {
+  return execute(async () => {
+    const member = selectedMember.value
+    if (member?.active) inviteInfo.value = await api.invite(workspaceID.value, member.id)
+  })
+}
+
+async function copyInvite() {
+  try {
+    await navigator.clipboard.writeText(inviteLink.value)
+    app.showSuccess(tr('copied'))
+  } catch {
+    dialogError.value = tr('copyInviteFailed')
+  }
 }
 
 function issue() {

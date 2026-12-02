@@ -197,8 +197,8 @@
     </div>
 
     <!-- Footer -->
-    <template v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" #footer>
-      <p class="text-gray-500 dark:text-dark-400">
+    <template v-if="!backendModeEnabled && publicSettingsLoaded" #footer>
+      <p v-if="registrationEnabled" class="mb-2 text-gray-500 dark:text-dark-400">
         {{ t('auth.dontHaveAccount') }}
         <router-link
           to="/register"
@@ -207,6 +207,9 @@
           {{ t('auth.signUp') }}
         </router-link>
       </p>
+      <router-link :to="{ name: 'ResearchMember' }" class="font-medium text-primary-600 hover:underline dark:text-primary-400">
+        {{ t('researchWorkspace.memberSignIn') }}
+      </router-link>
     </template>
   </AuthLayout>
 

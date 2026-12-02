@@ -50,6 +50,16 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/research-member',
+    name: 'ResearchMember',
+    component: () => import('@/views/auth/ResearchMemberView.vue'),
+    meta: {
+      requiresAuth: false,
+      title: 'Workspace member sign-in',
+      titleKey: 'researchWorkspace.memberSignIn'
+    }
+  },
+  {
     path: '/register',
     name: 'Register',
     component: () => import('@/views/auth/RegisterView.vue'),

@@ -28,6 +28,7 @@ func (h *WorkspaceHandler) Register(group *gin.RouterGroup) {
 	group.POST("/:workspaceID/members", h.saveMember)
 	group.PUT("/:workspaceID/members/:memberID", h.saveMember)
 	group.PUT("/:workspaceID/members/:memberID/status", h.setStatus)
+	group.POST("/:workspaceID/members/:memberID/invite", h.inviteWorkspaceMember)
 	group.GET("/:workspaceID/members/:memberID/keys", h.listKeys)
 	group.POST("/:workspaceID/members/:memberID/keys", h.issueKey)
 	group.DELETE("/:workspaceID/members/:memberID/keys/:keyID", h.revokeKey)

@@ -69,6 +69,7 @@ type MemberInput struct {
 type Member struct {
 	ID int64 `json:"id"`
 	MemberInput
+	LoginCode                 string  `json:"login_code"`
 	Active                    bool    `json:"active"`
 	WeekUsed                  float64 `json:"week_used"`
 	MonthUsed                 float64 `json:"month_used"`

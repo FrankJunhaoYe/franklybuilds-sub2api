@@ -79,7 +79,16 @@ func (s *Store) SetActive(ctx context.Context, ownerID, id, userID int64, active
 		result, err := tx.ExecContext(ctx, `
 			UPDATE research_members SET active=$3 WHERE workspace_id=$1 AND user_id=$2
 		`, id, userID, active)
-		return requireChanged(result, err)
+		if err := requireChanged(result, err); err != nil || active {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE research_member_credentials SET invite_digest = NULL, invite_expires_at = NULL WHERE user_id = $1
+		`, userID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM research_member_sessions WHERE user_id = $1`, userID)
+		return err
 	})
 }
 
@@ -218,7 +227,36 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 }
 
 func readOverviewUsage(ctx context.Context, tx *sql.Tx, workspaceID int64, p periods, out *Overview) error {
-	rows, err := tx.QueryContext(ctx, `
+	totals, err := readMemberUsageTotals(ctx, tx, workspaceID, 0, p)
+	if err != nil {
+		return err
+	}
+	members := make(map[int64]*Member, len(out.Members))
+	for i := range out.Members {
+		member := &out.Members[i]
+		members[member.ID] = member
+	}
+	for _, usage := range totals {
+		out.MonthTokens += usage.MonthTokens
+		out.MonthRequests += usage.MonthRequests
+		out.MonthMissingTokenRequests += usage.MonthMissingTokenRequests
+		if member := members[usage.ID]; member != nil {
+			member.applyUsageTotals(usage)
+		}
+	}
+	return nil
+}
+
+func (m *Member) applyUsageTotals(usage Member) {
+	m.WeekTokens = usage.WeekTokens
+	m.MonthTokens = usage.MonthTokens
+	m.MonthRequests = usage.MonthRequests
+	m.WeekMissingTokenRequests = usage.WeekMissingTokenRequests
+	m.MonthMissingTokenRequests = usage.MonthMissingTokenRequests
+}
+
+func readMemberUsageTotals(ctx context.Context, q queryer, workspaceID, userID int64, p periods) ([]Member, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT user_id,
 			COALESCE(SUM(total_tokens) FILTER (WHERE created_at >= $2), 0),
 			COALESCE(SUM(total_tokens) FILTER (WHERE created_at >= $3), 0),
@@ -226,37 +264,24 @@ func readOverviewUsage(ctx context.Context, tx *sql.Tx, workspaceID int64, p per
 			COUNT(*) FILTER (WHERE created_at >= $2 AND total_tokens IS NULL),
 			COUNT(*) FILTER (WHERE created_at >= $3 AND total_tokens IS NULL)
 		FROM research_charges
-		WHERE workspace_id = $1 AND created_at >= least($2, $3)
+		WHERE workspace_id = $1 AND created_at >= least($2, $3) AND ($4 = 0 OR user_id = $4)
 		GROUP BY user_id
-	`, workspaceID, p.monthAt, p.weekAt)
+	`, workspaceID, p.monthAt, p.weekAt, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 
-	members := make(map[int64]*Member, len(out.Members))
-	for i := range out.Members {
-		member := &out.Members[i]
-		members[member.ID] = member
-	}
+	var totals []Member
 	for rows.Next() {
 		var usage Member
 		if err := rows.Scan(&usage.ID, &usage.MonthTokens, &usage.WeekTokens, &usage.MonthRequests,
 			&usage.MonthMissingTokenRequests, &usage.WeekMissingTokenRequests); err != nil {
-			return err
+			return nil, err
 		}
-		out.MonthTokens += usage.MonthTokens
-		out.MonthRequests += usage.MonthRequests
-		out.MonthMissingTokenRequests += usage.MonthMissingTokenRequests
-		if member := members[usage.ID]; member != nil {
-			member.WeekTokens = usage.WeekTokens
-			member.MonthTokens = usage.MonthTokens
-			member.MonthRequests = usage.MonthRequests
-			member.WeekMissingTokenRequests = usage.WeekMissingTokenRequests
-			member.MonthMissingTokenRequests = usage.MonthMissingTokenRequests
-		}
+		totals = append(totals, usage)
 	}
-	return rows.Err()
+	return totals, rows.Err()
 }
 
 func grantsForMonth(ctx context.Context, tx *sql.Tx, id int64, p periods) ([]Grant, error) {
@@ -287,7 +312,11 @@ func (s *Store) Usage(ctx context.Context, ownerID, id, userID, beforeID int64, 
 	if _, err := owned(ctx, s.db, ownerID, id, false); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	return readCharges(ctx, s.db, id, userID, beforeID, model)
+}
+
+func readCharges(ctx context.Context, q queryer, id, userID, beforeID int64, model string) ([]Charge, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT c.id,c.user_id,m.name,c.model,COALESCE(k.name,''),c.request_id,c.base_charged+c.project_charged,c.created_at,
 			c.input_tokens,c.output_tokens,c.cache_creation_tokens,c.cache_read_tokens,c.total_tokens,c.image_count
 		FROM research_charges c JOIN research_members m ON m.user_id=c.user_id
