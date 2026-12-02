@@ -1883,13 +1883,23 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 		return
 	}
 
+	mode, plan, balance := "unrestricted", "钱包余额", latestUser.Balance
+	if apiKey.User.IsWorkspaceMember() {
+		allowance, err := h.apiKeyService.WorkspaceAllowance(ctx, apiKey)
+		if err != nil {
+			status, code, message, _ := billingErrorDetails(err)
+			h.errorResponse(c, status, code, message)
+			return
+		}
+		mode, plan, balance = "workspace", "课题组额度", allowance.Available()
+	}
 	resp := gin.H{
-		"mode":      "unrestricted",
+		"mode":      mode,
 		"isValid":   true,
-		"planName":  "钱包余额",
-		"remaining": latestUser.Balance,
+		"planName":  plan,
+		"remaining": balance,
 		"unit":      "USD",
-		"balance":   latestUser.Balance,
+		"balance":   balance,
 	}
 	if usageData != nil {
 		resp["usage"] = usageData
@@ -2534,6 +2544,10 @@ func extractQuotaResetSeconds(err error) int {
 }
 
 func billingErrorDetails(err error) (status int, code, message string, retryAfter int) {
+	if reason := pkgerrors.Reason(err); strings.HasPrefix(reason, "WORKSPACE_") {
+		app := pkgerrors.FromError(err)
+		return int(app.Code), reason, app.Message, 0
+	}
 	if errors.Is(err, service.ErrBillingServiceUnavailable) {
 		msg := pkgerrors.Message(err)
 		if msg == "" {

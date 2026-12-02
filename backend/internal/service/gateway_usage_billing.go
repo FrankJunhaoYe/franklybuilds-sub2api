@@ -359,7 +359,27 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		return false, nil
 	}
 
+	managed := p.User.IsWorkspaceMember()
+	var reservationID string
+	if managed {
+		if reservation := InflightReservationFromContext(ctx); reservation != nil {
+			reservationID = reservation.requestID
+			// A workspace reservation identifies one forwarded call, even when
+			// different calls carry the same client-supplied request ID.
+			requestID = "workspace:" + reservationID
+			if usageLog != nil {
+				usageLog.RequestID = requestID
+			}
+		}
+	}
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
+	if cmd != nil && managed {
+		cmd.WorkspaceMember = true
+		cmd.WorkspaceReservationID = reservationID
+		if cmd.RequestID == "" || repo == nil {
+			return false, ErrBillingServiceUnavailable
+		}
+	}
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
 		if p.SimpleModeKeyRateLimitOnly {
 			return false, ErrSimpleModeKeyRateLimitBillingUnavailable
@@ -419,7 +439,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		if p.Cost.ActualCost > 0 && p.User != nil && p.APIKey != nil && p.APIKey.GroupID != nil {
 			deps.billingCacheService.QueueUpdateSubscriptionUsage(p.User.ID, *p.APIKey.GroupID, p.Cost.ActualCost)
 		}
-	} else if p.Cost.ActualCost > 0 && p.User != nil {
+	} else if p.Cost.ActualCost > 0 && p.User != nil && !p.User.IsWorkspaceMember() {
 		syncBalanceCacheAfterDeduction(ctx, p, deps, result)
 	}
 

@@ -1,0 +1,496 @@
+<template>
+  <AppLayout>
+    <div class="mx-auto max-w-7xl space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">{{ overview?.name || tr('title') }}</h1>
+          <p v-if="overview" class="mt-1 flex flex-wrap gap-x-2 text-sm text-gray-500 dark:text-dark-400">
+            <span>{{ overview.month }}</span><span aria-hidden="true">·</span><span>{{ tr('conversion') }}</span>
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select v-if="workspaces.length > 1" v-model.number="workspaceID" class="input !w-auto" :aria-label="tr('choose')" @change="changeWorkspace">
+            <option v-for="workspace in workspaces" :key="workspace.id" :value="workspace.id">{{ workspace.name }}</option>
+          </select>
+          <button v-if="authStore.isAdmin" type="button" class="btn btn-secondary" @click="openCreate">{{ tr('create') }}</button>
+          <button v-if="overview" type="button" class="btn btn-primary" :disabled="!activeMembers.length" @click="openGrant()">{{ tr('grant') }}</button>
+        </div>
+      </div>
+
+      <div v-if="loading" class="card p-6 text-sm" role="status">{{ t('common.loading') }}</div>
+      <div v-else-if="loadError" class="card p-6 text-sm text-red-600 dark:text-red-400" role="alert">{{ loadError }}</div>
+      <div v-else-if="!overview" class="card p-6 text-sm text-gray-500 dark:text-dark-400">{{ tr('noWorkspace') }}</div>
+
+      <template v-if="overview">
+        <section class="grid gap-3 sm:grid-cols-3" :aria-label="tr('budget')">
+          <div class="card p-4">
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('budget') }}</p>
+            <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.monthly_budget) }}</p>
+          </div>
+          <div class="card p-4">
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('used') }}</p>
+            <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.used) }}</p>
+            <progress class="mt-2 h-1.5 w-full accent-primary-600" :aria-label="tr('used')" :value="overview.used" :max="overview.monthly_budget" />
+          </div>
+          <div class="card p-4">
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('remaining') }}</p>
+            <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.remaining) }}</p>
+          </div>
+        </section>
+
+        <div class="card flex flex-wrap gap-x-8 gap-y-2 px-4 py-3 text-sm">
+          <span>{{ tr('baseAvailable') }} <strong class="ml-1 tabular-nums">{{ money(overview.base_unallocated) }}</strong></span>
+          <span>{{ tr('projectAvailable') }} <strong class="ml-1 tabular-nums">{{ money(overview.project_unallocated) }}</strong></span>
+        </div>
+
+        <div class="card overflow-hidden">
+          <nav class="flex flex-wrap gap-3 border-b border-gray-100 px-4 py-2 dark:border-dark-700" :aria-label="tr('title')">
+            <button v-for="item in sections" :key="item" type="button" class="btn btn-sm"
+              :class="section === item ? 'btn-primary' : 'btn-secondary'" :aria-pressed="section === item" @click="selectSection(item)">
+              {{ tr(item) }}
+            </button>
+          </nav>
+
+          <section v-if="section === 'members'" :aria-label="tr('members')">
+            <div class="flex items-center justify-between gap-2 px-4 py-3">
+              <h2 class="text-base font-semibold">{{ tr('members') }} <span class="ml-1 text-sm font-normal text-gray-500 dark:text-dark-400">{{ overview.members.length }}</span></h2>
+              <button type="button" class="btn btn-secondary btn-sm" @click="openMember()">{{ tr('addMember') }}</button>
+            </div>
+            <div v-if="!overview.members.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noMembers') }}</div>
+            <div v-else class="overflow-x-auto">
+              <table class="workspace-table">
+                <thead><tr><th>{{ tr('member') }}</th><th>{{ tr('weekUsed') }}</th><th>{{ tr('monthUsed') }}</th><th>{{ tr('available') }}</th><th>{{ tr('actions') }}</th></tr></thead>
+                <tbody>
+                  <tr v-for="member in overview.members" :key="member.id">
+                    <td>
+                      <div class="flex items-center gap-2">
+                        <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary-50 font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" aria-hidden="true">{{ Array.from(member.name)[0] }}</span>
+                        <span class="font-medium">{{ member.name }}<small v-if="!member.active" class="block text-gray-500 dark:text-dark-400">{{ tr('inactive') }}</small></span>
+                      </div>
+                    </td>
+                    <td class="tabular-nums">{{ money(member.week_used) }}</td>
+                    <td class="tabular-nums">{{ money(member.month_used) }}</td>
+                    <td class="font-semibold tabular-nums">{{ money(member.available) }}</td>
+                    <td><div class="flex items-center gap-3">
+                      <button v-if="member.active" type="button" class="workspace-link" @click="openGrant(member)">{{ tr('grant') }}</button>
+                      <button type="button" class="workspace-link" @click="openManage(member)">{{ tr('manage') }}</button>
+                      <button type="button" class="workspace-link" @click="showMemberUsage(member)">{{ tr('detail') }}</button>
+                    </div></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section v-else-if="section === 'usage'" :aria-label="tr('usage')">
+            <form class="flex flex-wrap items-end gap-2 px-4 py-3" @submit.prevent="loadUsage()">
+              <h2 class="mr-auto self-center font-semibold">{{ tr('usage') }} <span class="ml-1 text-xs font-normal text-gray-500 dark:text-dark-400">{{ tr('usageTimezone') }}</span></h2>
+              <select v-model.number="usageMember" class="input !w-auto" :aria-label="tr('member')">
+                <option :value="0">{{ tr('allMembers') }}</option>
+                <option v-for="member in overview.members" :key="member.id" :value="member.id">{{ member.name }}</option>
+              </select>
+              <input v-model.trim="usageModel" class="input !w-40" maxlength="150" :placeholder="tr('filterModel')" :aria-label="tr('filterModel')" />
+              <button type="submit" class="btn btn-secondary" :disabled="usageLoading">{{ tr('filter') }}</button>
+            </form>
+            <p v-if="usageLoading && !usage.length" class="px-4 pb-4 text-sm" role="status">{{ t('common.loading') }}</p>
+            <p v-else-if="!usage.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noUsage') }}</p>
+            <div v-else class="overflow-x-auto">
+              <table class="workspace-table">
+                <thead><tr><th>{{ tr('date') }}</th><th>{{ tr('member') }}</th><th>{{ tr('model') }}</th><th>{{ tr('keyName') }}</th><th>{{ tr('usageCost') }}</th></tr></thead>
+                <tbody><tr v-for="row in usage" :key="row.id">
+                  <td>{{ beijingTime(row.created_at) }}</td><td>{{ row.member }}</td>
+                  <td class="font-medium">{{ row.model }}</td><td>{{ row.key_name || '—' }}</td><td class="tabular-nums">{{ chargeMoney(row.amount) }}</td>
+                </tr></tbody>
+              </table>
+            </div>
+            <button v-if="hasMoreUsage" type="button" class="btn btn-secondary btn-sm m-4" :disabled="usageLoading" @click="loadUsage(true)">{{ tr('more') }}</button>
+          </section>
+
+          <section v-else :aria-label="tr('grants')">
+            <div class="px-4 py-3"><h2 class="font-semibold">{{ tr('grants') }}</h2></div>
+            <p v-if="!overview.grants.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noGrants') }}</p>
+            <div v-else class="overflow-x-auto">
+              <table class="workspace-table">
+                <thead><tr><th>{{ tr('date') }}</th><th>{{ tr('member') }}</th><th>{{ tr('schedule') }}</th><th>{{ tr('amount') }}</th><th>{{ tr('available') }}</th><th>{{ tr('actions') }}</th></tr></thead>
+                <tbody><tr v-for="row in overview.grants" :key="row.id">
+                  <td>{{ row.period_start }}</td><td>{{ row.member }}</td>
+                  <td>{{ tr(row.schedule) }}<small v-if="row.note" class="block text-gray-500 dark:text-dark-400">{{ row.note }}</small><small v-if="row.cancelled" class="block text-gray-500 dark:text-dark-400">{{ tr('ruleStopped') }}</small></td>
+                  <td class="tabular-nums">{{ money(row.amount) }}</td>
+                  <td class="tabular-nums">{{ !row.issued && row.available > 0 ? tr('scheduled') : money(row.available) }}</td>
+                  <td><div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <button v-if="row.available > 0" type="button" class="workspace-link" @click="confirmReclaim(row)">{{ tr('reclaim') }}</button>
+                    <button v-if="row.schedule !== 'once' && !row.cancelled" type="button" class="workspace-link" @click="confirmCancel(row)">{{ tr('cancelRule') }}</button>
+                  </div></td>
+                </tr></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </template>
+    </div>
+
+    <BaseDialog :show="dialog === 'create'" :title="tr('setup')" @close="closeDialog">
+      <form class="space-y-4" @submit.prevent="createWorkspace">
+        <label class="block space-y-1"><span>{{ tr('workspaceName') }}</span><input v-model.trim="createForm.name" class="input" required maxlength="80" /></label>
+        <label class="block space-y-1"><span>{{ tr('owner') }}</span><input v-model.trim="createForm.owner_email" type="email" class="input" required /></label>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="block space-y-1"><span>{{ tr('budget') }}</span><input v-model.number="createForm.monthly_budget" class="input" type="number" min="0.01" step="0.01" required /></label>
+          <label class="block space-y-1"><span>{{ tr('projectBudget') }}</span><input v-model.number="createForm.project_budget" class="input" type="number" min="0" step="0.01" required /></label>
+        </div>
+        <fieldset class="space-y-2"><legend class="mb-2 font-medium">{{ tr('groups') }}</legend>
+          <p v-if="!platformGroups.length" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noGroups') }}</p>
+          <label v-for="group in platformGroups" :key="group.id" class="flex items-center gap-2 text-sm">
+            <input v-model="createForm.group_ids" type="checkbox" :value="group.id" />
+            {{ group.name }} <span class="text-xs text-gray-500 dark:text-dark-400">{{ group.platform }}<template v-if="group.images"> · {{ tr('images') }}</template></span>
+          </label>
+        </fieldset>
+        <p v-if="dialogError" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
+        <div class="flex justify-end gap-2"><button type="button" class="btn btn-secondary" @click="closeDialog">{{ tr('cancel') }}</button><button type="submit" class="btn btn-primary" :disabled="busy || !createForm.group_ids.length">{{ tr('create') }}</button></div>
+      </form>
+    </BaseDialog>
+
+    <BaseDialog :show="dialog === 'member'" :title="tr(selectedMember ? 'editMember' : 'addMember')" @close="closeDialog">
+      <form class="space-y-4" @submit.prevent="saveMember">
+        <p v-if="!selectedMember" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noEmail') }}</p>
+        <label class="block space-y-1"><span>{{ tr('name') }}</span><input v-model.trim="memberForm.name" class="input" maxlength="60" required /></label>
+        <label class="block space-y-1"><span>{{ tr('baseLimit') }}</span><input v-model.number="memberForm.base_limit" class="input" type="number" min="0" step="0.01" required /></label>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="block space-y-1"><span>{{ tr('weeklyLimit') }}</span><input v-model.number="memberForm.weekly_limit" class="input" type="number" min="0" step="0.01" required /></label>
+          <label class="block space-y-1"><span>{{ tr('monthlyLimit') }}</span><input v-model.number="memberForm.monthly_limit" class="input" type="number" min="0" step="0.01" required /></label>
+        </div>
+        <p class="text-xs text-gray-500 dark:text-dark-400">{{ tr('noLimit') }}</p>
+        <p v-if="dialogError" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
+        <div class="flex justify-end gap-2"><button type="button" class="btn btn-secondary" @click="closeDialog">{{ tr('cancel') }}</button><button type="submit" class="btn btn-primary" :disabled="busy">{{ tr('save') }}</button></div>
+      </form>
+    </BaseDialog>
+
+    <BaseDialog :show="dialog === 'grant'" :title="tr('grant')" @close="closeDialog">
+      <form class="space-y-4" @submit.prevent="allocate">
+        <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('projectAvailable') }} <strong>{{ money(overview?.project_unallocated ?? 0) }}</strong></p>
+        <label class="block space-y-1"><span>{{ tr('member') }}</span><select v-model.number="grantForm.user_id" class="input" required>
+          <option disabled value="">{{ tr('selectMember') }}</option>
+          <option v-for="member in activeMembers" :key="member.id" :value="member.id">{{ member.name }}</option>
+        </select></label>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="block space-y-1"><span>{{ tr('amount') }}</span><input v-model.number="grantForm.amount" class="input" type="number" min="0.01" step="0.01" required /></label>
+          <label class="block space-y-1"><span>{{ tr('schedule') }}</span><select v-model="grantForm.schedule" class="input"><option v-for="schedule in schedules" :key="schedule" :value="schedule">{{ tr(schedule) }}</option></select></label>
+        </div>
+        <p class="text-xs text-gray-500 dark:text-dark-400">{{ tr('grantTiming') }}</p>
+        <label class="block space-y-1"><span>{{ tr('note') }}</span><input v-model.trim="grantForm.note" class="input" maxlength="120" /></label>
+        <p v-if="dialogError" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
+        <div class="flex justify-end gap-2"><button type="button" class="btn btn-secondary" @click="closeDialog">{{ tr('cancel') }}</button><button type="submit" class="btn btn-primary" :disabled="busy">{{ tr('grant') }}</button></div>
+      </form>
+    </BaseDialog>
+
+    <BaseDialog :show="dialog === 'manage'" :title="selectedMember?.name || tr('manage')" @close="closeDialog">
+      <div v-if="selectedMember" class="space-y-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" class="btn btn-secondary btn-sm" @click="openMember(selectedMember)">{{ tr('editMember') }}</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="toggleMember">{{ tr(selectedMember.active ? 'pause' : 'resume') }}</button>
+        </div>
+        <h3 class="font-semibold">{{ tr('keys') }}</h3>
+        <p v-if="!keys.length" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noKeys') }}</p>
+        <ul v-else class="divide-y divide-gray-100 dark:divide-dark-700">
+          <li v-for="key in keys" :key="key.id" class="flex items-center justify-between gap-2 py-2 text-sm">
+            <span>{{ key.name }} <small class="text-gray-500 dark:text-dark-400">{{ overview?.groups.find(group => group.id === key.group_id)?.name }}</small></span>
+            <button v-if="key.status === 'active'" type="button" class="workspace-link" :disabled="busy" @click="revoke(key)">{{ tr('revoke') }}</button>
+            <span v-else>{{ tr('revoked') }}</span>
+          </li>
+        </ul>
+        <form v-if="selectedMember.active" class="space-y-3" @submit.prevent="issue">
+          <label class="block space-y-1"><span>{{ tr('keyName') }}</span><input v-model.trim="keyForm.name" class="input" maxlength="100" required /></label>
+          <label class="block space-y-1"><span>{{ tr('groups') }}</span><select v-model.number="keyForm.group_id" class="input" required>
+            <option disabled value="">{{ tr('keyGroup') }}</option>
+            <option v-for="group in overview?.groups" :key="group.id" :value="group.id">{{ group.name }}</option>
+          </select></label>
+          <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">{{ tr('issueKey') }}</button>
+        </form>
+        <div v-if="issuedKey" class="rounded-lg bg-primary-50 p-3 dark:bg-primary-900/20">
+          <p class="mb-2 text-sm">{{ tr('keyCreated') }}</p>
+          <div class="flex items-center gap-2"><input class="input !w-full font-mono" :value="issuedKey" readonly :aria-label="tr('keys')" /><button type="button" class="btn btn-secondary" @click="copyKey">{{ tr('copy') }}</button></div>
+        </div>
+        <p v-if="dialogError" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
+      </div>
+    </BaseDialog>
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import {
+  researchWorkspaces as api, type ResearchCharge, type ResearchCreateInput, type ResearchGrant,
+  type ResearchGrantInput, type ResearchGroup, type ResearchKey, type ResearchMember, type ResearchMemberInput,
+  type ResearchOverview, type ResearchSchedule, type ResearchWorkspace
+} from '@/api/researchWorkspaces'
+
+const { t } = useI18n()
+const tr = (key: string) => t('researchWorkspace.' + key)
+const app = useAppStore()
+const authStore = useAuthStore()
+const workspaces = ref<ResearchWorkspace[]>([])
+const overview = ref<ResearchOverview>()
+const workspaceID = ref(0)
+const loading = ref(true)
+const loadError = ref('')
+const busy = ref(false)
+const dialogError = ref('')
+const dialog = ref<'create' | 'member' | 'grant' | 'manage'>()
+const selectedMember = ref<ResearchMember>()
+const platformGroups = ref<ResearchGroup[]>([])
+const createForm = reactive<ResearchCreateInput>({ owner_email: '', name: '', monthly_budget: 1000, project_budget: 500, group_ids: [] })
+const memberForm = reactive<ResearchMemberInput>({ name: '', base_limit: 0, weekly_limit: 0, monthly_limit: 0 })
+const grantForm = reactive<Omit<ResearchGrantInput, 'user_id'> & { user_id: number | '' }>({ user_id: '', amount: 0, schedule: 'once', note: '' })
+const keyForm = reactive<{ name: string; group_id: number | '' }>({ name: '', group_id: '' })
+const keys = ref<ResearchKey[]>([])
+const issuedKey = ref('')
+const activeMembers = computed(() => overview.value?.members.filter(member => member.active) ?? [])
+const sections = ['members', 'usage', 'grants'] as const
+const schedules: ResearchSchedule[] = ['once', 'weekly', 'monthly']
+const section = ref<typeof sections[number]>('members')
+const usage = ref<ResearchCharge[]>([])
+const usageMember = ref(0)
+const usageModel = ref('')
+const usageLoading = ref(false)
+const hasMoreUsage = ref(false)
+let usageQuery = 0
+const costFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+const chargeFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 8 })
+const dateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' })
+const money = (amount: number) => costFormat.format(amount)
+const chargeMoney = (amount: number) => chargeFormat.format(amount)
+const beijingTime = (date: string) => dateFormat.format(new Date(date))
+
+function errorMessage(error: unknown, fallback = tr('error')) {
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') return error.message
+  return fallback
+}
+
+async function refresh() {
+  if (workspaceID.value) overview.value = await api.overview(workspaceID.value)
+}
+
+async function initialize(preferred?: number) {
+  loading.value = true
+  loadError.value = ''
+  try {
+    workspaces.value = await api.list()
+    workspaceID.value = workspaces.value.find(item => item.id === preferred)?.id ?? workspaces.value[0]?.id ?? 0
+    await changeWorkspace()
+  } catch (error) {
+    loadError.value = errorMessage(error, tr('loadFailed'))
+  } finally {
+    loading.value = false
+  }
+}
+
+async function changeWorkspace() {
+  overview.value = undefined
+  section.value = 'members'
+  usageMember.value = 0
+  usageModel.value = ''
+  usageQuery += 1
+  usageLoading.value = false
+  usage.value = []
+  loadError.value = ''
+  try {
+    await refresh()
+  } catch (error) {
+    loadError.value = errorMessage(error, tr('loadFailed'))
+  }
+}
+
+function selectSection(next: typeof sections[number]) {
+  section.value = next
+  if (next === 'usage') void loadUsage()
+}
+
+function showMemberUsage(member: ResearchMember) {
+  usageMember.value = member.id
+  usageModel.value = ''
+  selectSection('usage')
+}
+
+async function loadUsage(append = false) {
+  const query = ++usageQuery
+  usageLoading.value = true
+  if (!append) usage.value = []
+  try {
+    const rows = await api.usage(workspaceID.value, {
+      member: usageMember.value || undefined, model: usageModel.value || undefined,
+      before: append ? usage.value.at(-1)?.id : undefined
+    })
+    if (query !== usageQuery) return
+    usage.value = append ? [...usage.value, ...rows] : rows
+    hasMoreUsage.value = rows.length === 50
+  } catch (error) {
+    if (query === usageQuery) app.showError(errorMessage(error))
+  } finally {
+    if (query === usageQuery) usageLoading.value = false
+  }
+}
+
+function closeDialog() {
+  if (busy.value) return
+  dialog.value = undefined
+  dialogError.value = ''
+  issuedKey.value = ''
+}
+
+async function execute(work: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  dialogError.value = ''
+  try {
+    await work()
+  } catch (error) {
+    const message = errorMessage(error)
+    if (dialog.value) dialogError.value = message
+    else app.showError(message)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function openCreate() {
+  dialogError.value = ''
+  createForm.owner_email = authStore.user?.email ?? ''
+  dialog.value = 'create'
+  await execute(async () => { platformGroups.value = await api.groups() })
+}
+
+function createWorkspace() {
+  return execute(async () => {
+    const workspace = await api.create(createForm)
+    dialog.value = undefined
+    createForm.name = ''
+    createForm.group_ids = []
+    app.showSuccess(tr('saved'))
+    await initialize(workspace.id)
+  })
+}
+
+function openMember(member?: ResearchMember) {
+  dialogError.value = ''
+  issuedKey.value = ''
+  selectedMember.value = member
+  Object.assign(memberForm, {
+    name: member?.name ?? '', base_limit: member?.base_limit ?? 0,
+    weekly_limit: member?.weekly_limit ?? 0, monthly_limit: member?.monthly_limit ?? 0
+  })
+  dialog.value = 'member'
+}
+
+function saveMember() {
+  return execute(async () => {
+    await api.saveMember(workspaceID.value, selectedMember.value?.id, memberForm)
+    dialog.value = undefined
+    await refresh()
+    app.showSuccess(tr('saved'))
+  })
+}
+
+function openGrant(member?: ResearchMember) {
+  dialogError.value = ''
+  Object.assign(grantForm, { user_id: member?.id ?? '', amount: 0, schedule: 'once', note: '' })
+  dialog.value = 'grant'
+}
+
+function allocate() {
+  return execute(async () => {
+    if (!grantForm.user_id) return
+    await api.grant(workspaceID.value, { ...grantForm, user_id: grantForm.user_id })
+    dialog.value = undefined
+    await refresh()
+    app.showSuccess(tr('saved'))
+  })
+}
+
+function confirmReclaim(row: ResearchGrant) {
+  if (!window.confirm(tr('reclaimConfirm'))) return
+  return execute(async () => {
+    await api.reclaim(workspaceID.value, row.id)
+    await refresh()
+  })
+}
+
+function confirmCancel(row: ResearchGrant) {
+  if (!window.confirm(tr('cancelConfirm'))) return
+  return execute(async () => {
+    await api.cancelRule(workspaceID.value, row.rule_id)
+    await refresh()
+  })
+}
+
+function openManage(member: ResearchMember) {
+  issuedKey.value = ''
+  keys.value = []
+  selectedMember.value = member
+  keyForm.name = ''
+  keyForm.group_id = ''
+  dialog.value = 'manage'
+  return execute(async () => { keys.value = await api.keys(workspaceID.value, member.id) })
+}
+
+function toggleMember() {
+  return execute(async () => {
+    const member = selectedMember.value
+    if (!member) return
+    await api.setActive(workspaceID.value, member.id, !member.active)
+    await refresh()
+    selectedMember.value = overview.value?.members.find(item => item.id === member.id)
+  })
+}
+
+function issue() {
+  return execute(async () => {
+    const member = selectedMember.value
+    if (!member || !keyForm.group_id) return
+    const key = await api.issueKey(workspaceID.value, member.id, { name: keyForm.name, group_id: keyForm.group_id })
+    issuedKey.value = key.key ?? ''
+    keyForm.name = ''
+    keys.value = await api.keys(workspaceID.value, member.id)
+  })
+}
+
+function revoke(key: ResearchKey) {
+  if (!window.confirm(tr('revokeConfirm'))) return
+  return execute(async () => {
+    const member = selectedMember.value
+    if (!member) return
+    await api.revokeKey(workspaceID.value, member.id, key.id)
+    issuedKey.value = ''
+    keys.value = await api.keys(workspaceID.value, member.id)
+  })
+}
+
+async function copyKey() {
+  try {
+    await navigator.clipboard.writeText(issuedKey.value)
+    app.showSuccess(tr('copied'))
+  } catch {
+    dialogError.value = tr('copyFailed')
+  }
+}
+
+onMounted(() => void initialize())
+</script>
+
+<style scoped>
+.workspace-table {
+  @apply w-full min-w-[36rem] text-left text-sm;
+}
+.workspace-table th {
+  @apply whitespace-nowrap bg-gray-50 px-4 py-2 text-xs font-medium text-gray-600 dark:bg-dark-800 dark:text-dark-300;
+}
+.workspace-table td {
+  @apply border-t border-gray-100 px-4 py-2.5 dark:border-dark-700;
+}
+.workspace-link {
+  @apply whitespace-nowrap text-sm font-medium text-primary-700 hover:underline dark:text-primary-300;
+}
+</style>

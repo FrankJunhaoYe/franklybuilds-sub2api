@@ -241,6 +241,17 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/research-workspaces',
+    name: 'ResearchWorkspaces',
+    component: () => import('@/views/user/ResearchWorkspaceView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Research workspaces',
+      titleKey: 'researchWorkspace.title'
+    }
+  },
+  {
     path: '/redeem',
     name: 'Redeem',
     component: () => import('@/views/user/RedeemView.vue'),

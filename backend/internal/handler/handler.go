@@ -48,6 +48,7 @@ type AdminHandlers struct {
 
 // Handlers contains all HTTP handlers
 type Handlers struct {
+	Workspace        *WorkspaceHandler
 	Lottery          *LotteryHandler
 	Auth             *AuthHandler
 	User             *UserHandler

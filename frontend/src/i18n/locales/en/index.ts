@@ -1,6 +1,7 @@
 import lottery from './lottery'
 import adminAccessKeys from './adminAccessKeys'
 import mcp from './mcp'
+import researchWorkspace from './researchWorkspace'
 import landing from './landing'
 import common from './common'
 import dashboard from './dashboard'
@@ -14,6 +15,7 @@ export default {
   lottery,
   adminAccessKeys,
   mcp,
+  researchWorkspace,
   ...landing,
   ...common,
   ...dashboard,

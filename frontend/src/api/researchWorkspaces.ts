@@ -1,0 +1,114 @@
+import { apiClient } from './client'
+
+export interface ResearchWorkspace {
+  id: number
+  name: string
+  monthly_budget: number
+  project_budget: number
+}
+
+export interface ResearchGroup {
+  id: number
+  name: string
+  platform: string
+  images: boolean
+}
+
+export interface ResearchMemberInput {
+  name: string
+  base_limit: number
+  weekly_limit: number
+  monthly_limit: number
+}
+
+export interface ResearchMember extends ResearchMemberInput {
+  id: number
+  active: boolean
+  available: number
+  week_used: number
+  month_used: number
+}
+
+export type ResearchSchedule = 'once' | 'weekly' | 'monthly'
+
+export interface ResearchGrantInput {
+  user_id: number
+  amount: number
+  schedule: ResearchSchedule
+  note: string
+}
+
+export interface ResearchGrant extends ResearchGrantInput {
+  id: number
+  rule_id: number
+  member: string
+  period_start: string
+  available: number
+  issued: boolean
+  cancelled: boolean
+}
+
+export interface ResearchOverview extends ResearchWorkspace {
+  month: string
+  used: number
+  remaining: number
+  base_unallocated: number
+  project_unallocated: number
+  members: ResearchMember[]
+  groups: ResearchGroup[]
+  grants: ResearchGrant[]
+}
+
+export interface ResearchCharge {
+  id: number
+  user_id: number
+  member: string
+  model: string
+  key_name: string
+  request_id: string
+  amount: number
+  created_at: string
+}
+
+export interface ResearchKey {
+  id: number
+  name: string
+  group_id: number
+  status: string
+  key?: string
+}
+
+export interface ResearchCreateInput {
+  owner_email: string
+  name: string
+  monthly_budget: number
+  project_budget: number
+  group_ids: number[]
+}
+
+const root = '/research-workspaces'
+const adminRoot = '/admin' + root
+const path = (workspace: number) => `${root}/${workspace}`
+const members = (workspace: number, member?: number) => `${path(workspace)}/members${member ? '/' + member : ''}`
+
+export const researchWorkspaces = {
+  list: () => apiClient.get<ResearchWorkspace[]>(root).then(({ data }) => data),
+  groups: () => apiClient.get<ResearchGroup[]>(adminRoot + '/groups').then(({ data }) => data),
+  create: (input: ResearchCreateInput) => apiClient.post<ResearchWorkspace>(adminRoot, input).then(({ data }) => data),
+  overview: (workspace: number) => apiClient.get<ResearchOverview>(path(workspace)).then(({ data }) => data),
+  usage: (workspace: number, params: { member?: number; model?: string; before?: number }) =>
+    apiClient.get<ResearchCharge[]>(path(workspace) + '/usage', { params }).then(({ data }) => data),
+  saveMember: (workspace: number, member: number | undefined, input: ResearchMemberInput) =>
+    member ? apiClient.put(members(workspace, member), input) : apiClient.post(members(workspace), input),
+  setActive: (workspace: number, member: number, active: boolean) =>
+    apiClient.put(members(workspace, member) + '/status', { active }),
+  keys: (workspace: number, member: number) =>
+    apiClient.get<ResearchKey[]>(members(workspace, member) + '/keys').then(({ data }) => data),
+  issueKey: (workspace: number, member: number, input: { name: string; group_id: number }) =>
+    apiClient.post<ResearchKey>(members(workspace, member) + '/keys', input).then(({ data }) => data),
+  revokeKey: (workspace: number, member: number, key: number) =>
+    apiClient.delete(members(workspace, member) + '/keys/' + key),
+  grant: (workspace: number, input: ResearchGrantInput) => apiClient.post(path(workspace) + '/grants', input),
+  reclaim: (workspace: number, allocation: number) => apiClient.delete(path(workspace) + '/allocations/' + allocation),
+  cancelRule: (workspace: number, rule: number) => apiClient.delete(path(workspace) + '/rules/' + rule)
+}

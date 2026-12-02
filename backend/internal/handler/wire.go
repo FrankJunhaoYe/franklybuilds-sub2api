@@ -186,6 +186,7 @@ func ProvideAdminSettingHandler(settingService *service.SettingService, emailSer
 // ProvideHandlers creates the Handlers struct
 func ProvideHandlers(
 	lotteryHandler *LotteryHandler,
+	workspaceHandler *WorkspaceHandler,
 	authHandler *AuthHandler,
 	userHandler *UserHandler,
 	mcpOAuthHandler *MCPOAuthHandler,
@@ -215,6 +216,7 @@ func ProvideHandlers(
 ) *Handlers {
 	return &Handlers{
 		Lottery:          lotteryHandler,
+		Workspace:        workspaceHandler,
 		Auth:             authHandler,
 		User:             userHandler,
 		MCPOAuth:         mcpOAuthHandler,
@@ -243,6 +245,7 @@ func ProvideHandlers(
 
 // ProviderSet is the Wire provider set for all handlers
 var ProviderSet = wire.NewSet(
+	NewWorkspaceHandler,
 	// Top-level handlers
 	NewLotteryHandler,
 	NewAuthHandler,
