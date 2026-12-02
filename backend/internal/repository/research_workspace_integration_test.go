@@ -4,9 +4,14 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"net/url"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/workspace"
 	"github.com/google/uuid"
@@ -16,17 +21,37 @@ import (
 func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+
+	// Workspace rows reference users and prevent unrelated suites from clearing the shared database.
+	const databaseName = "research_workspace_test"
+	_, err := integrationDB.ExecContext(ctx, "CREATE DATABASE "+databaseName)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, err := integrationDB.ExecContext(cleanupCtx, "DROP DATABASE "+databaseName)
+		require.NoError(t, err)
+	})
+	dsn, err := url.Parse(integrationDSN)
+	require.NoError(t, err)
+	dsn.Path = "/" + databaseName
+	db, err := sql.Open("postgres", dsn.String())
+	require.NoError(t, err)
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	require.NoError(t, ApplyMigrations(ctx, db))
+
 	suffix := uuid.NewString()
-	owner := mustCreateUser(t, integrationEntClient, &service.User{
+	owner := mustCreateUser(t, client, &service.User{
 		Email: "research-owner-" + suffix + "@example.com", Balance: 20,
 	})
-	other := mustCreateUser(t, integrationEntClient, &service.User{
+	other := mustCreateUser(t, client, &service.User{
 		Email: "research-other-" + suffix + "@example.com",
 	})
-	group := mustCreateGroup(t, integrationEntClient, &service.Group{
+	group := mustCreateGroup(t, client, &service.Group{
 		Name: "research-" + suffix, Platform: service.PlatformOpenAI,
 	})
-	store := workspace.NewStore(integrationDB)
+	store := workspace.NewStore(db)
 	space, err := store.Create(ctx, workspace.CreateInput{
 		OwnerEmail: owner.Email, Name: "Research", MonthlyBudget: 10, ProjectBudget: 2,
 		GroupIDs: []int64{group.ID},
@@ -59,7 +84,7 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	_, _, err = store.ReserveInflightBalance(ctx, memberID, "other-"+suffix, 2, 0, time.Minute)
 	require.ErrorIs(t, err, workspace.ErrBalance)
 
-	billing := NewUsageBillingRepository(integrationEntClient, integrationDB)
+	billing := NewUsageBillingRepository(client, db)
 	charge := &service.UsageBillingCommand{
 		RequestID: "research-usage-" + suffix, APIKeyID: key.ID, UserID: memberID,
 		Model: "gpt-test", BalanceCost: 3, WorkspaceMember: true, WorkspaceReservationID: reservationID,
@@ -75,7 +100,7 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	require.NoError(t, store.ReleaseInflightBalance(ctx, memberID, reservationID))
 
 	var balance float64
-	require.NoError(t, integrationDB.QueryRowContext(ctx,
+	require.NoError(t, db.QueryRowContext(ctx,
 		"SELECT balance FROM users WHERE id = $1", owner.ID).Scan(&balance))
 	require.Equal(t, 20.0, balance)
 	overview, err := store.MemberWebOverview(ctx, login.AccessToken)

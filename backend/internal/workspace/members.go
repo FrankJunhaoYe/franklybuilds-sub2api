@@ -103,7 +103,7 @@ func (s *Store) Keys(ctx context.Context, ownerID, id, userID int64) ([]Key, err
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Key{}
 	for rows.Next() {
 		var key Key
@@ -204,7 +204,7 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 		for rows.Next() {
 			m, _, err := scanAllowance(rows)
 			if err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			out.Members = append(out.Members, m)
@@ -270,7 +270,7 @@ func readMemberUsageTotals(ctx context.Context, q queryer, workspaceID, userID i
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var totals []Member
 	for rows.Next() {
@@ -296,7 +296,7 @@ func grantsForMonth(ctx context.Context, tx *sql.Tx, id int64, p periods) ([]Gra
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Grant{}
 	for rows.Next() {
 		var g Grant
@@ -328,7 +328,7 @@ func readCharges(ctx context.Context, q queryer, id, userID, beforeID int64, mod
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Charge{}
 	for rows.Next() {
 		var c Charge

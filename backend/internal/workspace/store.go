@@ -196,7 +196,7 @@ func (s *Store) mutate(ctx context.Context, fn func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := fn(tx); err != nil {
 		return err
 	}
@@ -226,7 +226,7 @@ func (s *Store) List(ctx context.Context, ownerID int64) ([]Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Workspace{}
 	for rows.Next() {
 		var item Workspace
@@ -255,7 +255,7 @@ func listGroups(ctx context.Context, q queryer, id int64) ([]Group, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Group{}
 	for rows.Next() {
 		var item Group
