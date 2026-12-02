@@ -219,11 +219,21 @@ func (c *UsageBillingLaneCombiner) execute(batch []*usageBillingLaneRequest) {
 		return
 	}
 
-	c.recordBatch(len(batch))
 	cmds := make([]*UsageBillingCommand, len(batch))
 	for i, req := range batch {
 		cmds[i] = req.cmd
+		if req.cmd.WorkspaceMember {
+			// Workspace debits and usage rows are written by the single-command
+			// settlement transaction. Keep the same per-user ordering.
+			c.singleApplies.Add(uint64(len(batch)))
+			deadline := time.Now().Add(postUsageBillingTimeout)
+			for _, request := range batch {
+				c.applyOne(request, deadline)
+			}
+			return
+		}
 	}
+	c.recordBatch(len(batch))
 	outcomes, err := c.applyBatch(batch[0].ctx, cmds)
 	if err == nil && len(outcomes) != len(batch) {
 		err = errUsageBillingLaneBatchOutcomeMismatch

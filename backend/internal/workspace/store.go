@@ -69,10 +69,15 @@ type MemberInput struct {
 type Member struct {
 	ID int64 `json:"id"`
 	MemberInput
-	Active    bool    `json:"active"`
-	WeekUsed  float64 `json:"week_used"`
-	MonthUsed float64 `json:"month_used"`
-	Available float64 `json:"available"`
+	Active                    bool    `json:"active"`
+	WeekUsed                  float64 `json:"week_used"`
+	MonthUsed                 float64 `json:"month_used"`
+	Available                 float64 `json:"available"`
+	WeekTokens                int64   `json:"week_tokens"`
+	MonthTokens               int64   `json:"month_tokens"`
+	MonthRequests             int64   `json:"month_requests"`
+	WeekMissingTokenRequests  int64   `json:"week_missing_token_requests"`
+	MonthMissingTokenRequests int64   `json:"month_missing_token_requests"`
 }
 
 type Allowance struct {
@@ -129,25 +134,34 @@ type Grant struct {
 
 type Overview struct {
 	Workspace
-	Month              string   `json:"month"`
-	Used               float64  `json:"used"`
-	Remaining          float64  `json:"remaining"`
-	BaseUnallocated    float64  `json:"base_unallocated"`
-	ProjectUnallocated float64  `json:"project_unallocated"`
-	Members            []Member `json:"members"`
-	Groups             []Group  `json:"groups"`
-	Grants             []Grant  `json:"grants"`
+	Month                     string   `json:"month"`
+	Used                      float64  `json:"used"`
+	Remaining                 float64  `json:"remaining"`
+	BaseUnallocated           float64  `json:"base_unallocated"`
+	ProjectUnallocated        float64  `json:"project_unallocated"`
+	MonthTokens               int64    `json:"month_tokens"`
+	MonthRequests             int64    `json:"month_requests"`
+	MonthMissingTokenRequests int64    `json:"month_missing_token_requests"`
+	Members                   []Member `json:"members"`
+	Groups                    []Group  `json:"groups"`
+	Grants                    []Grant  `json:"grants"`
 }
 
 type Charge struct {
-	ID        int64     `json:"id"`
-	UserID    int64     `json:"user_id"`
-	Member    string    `json:"member"`
-	Model     string    `json:"model"`
-	KeyName   string    `json:"key_name"`
-	RequestID string    `json:"request_id"`
-	Amount    float64   `json:"amount"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                  int64     `json:"id"`
+	UserID              int64     `json:"user_id"`
+	Member              string    `json:"member"`
+	Model               string    `json:"model"`
+	KeyName             string    `json:"key_name"`
+	RequestID           string    `json:"request_id"`
+	Amount              float64   `json:"amount"`
+	CreatedAt           time.Time `json:"created_at"`
+	InputTokens         *int64    `json:"input_tokens"`
+	OutputTokens        *int64    `json:"output_tokens"`
+	CacheCreationTokens *int64    `json:"cache_creation_tokens"`
+	CacheReadTokens     *int64    `json:"cache_read_tokens"`
+	TotalTokens         *int64    `json:"total_tokens"`
+	ImageCount          *int64    `json:"image_count"`
 }
 
 type Key struct {

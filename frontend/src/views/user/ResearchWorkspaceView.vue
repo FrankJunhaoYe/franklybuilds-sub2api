@@ -13,6 +13,7 @@
             <option v-for="workspace in workspaces" :key="workspace.id" :value="workspace.id">{{ workspace.name }}</option>
           </select>
           <button v-if="authStore.isAdmin" type="button" class="btn btn-secondary" @click="openCreate">{{ tr('create') }}</button>
+          <button v-if="overview" type="button" class="btn btn-secondary" :disabled="refreshingUsage" @click="refreshUsage">{{ tr('refreshUsage') }}</button>
           <button v-if="overview" type="button" class="btn btn-primary" :disabled="!activeMembers.length" @click="openGrant()">{{ tr('grant') }}</button>
         </div>
       </div>
@@ -22,19 +23,29 @@
       <div v-else-if="!overview" class="card p-6 text-sm text-gray-500 dark:text-dark-400">{{ tr('noWorkspace') }}</div>
 
       <template v-if="overview">
-        <section class="grid gap-3 sm:grid-cols-3" :aria-label="tr('budget')">
+        <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" :aria-label="tr('budget')">
           <div class="card p-4">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('budget') }}</p>
             <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.monthly_budget) }}</p>
           </div>
           <div class="card p-4">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('used') }}</p>
-            <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.used) }}</p>
+            <p class="mt-1 text-2xl font-semibold tabular-nums">{{ spendMoney(overview.used) }}</p>
             <progress class="mt-2 h-1.5 w-full accent-primary-600" :aria-label="tr('used')" :value="overview.used" :max="overview.monthly_budget" />
           </div>
           <div class="card p-4">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('remaining') }}</p>
             <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.remaining) }}</p>
+          </div>
+          <div class="card p-4">
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('monthTokens') }}</p>
+            <p class="mt-1 text-2xl font-semibold tabular-nums">
+              {{ overview.month_requests > 0 && overview.month_missing_token_requests === overview.month_requests ? '—' : formatCount(overview.month_tokens) }}
+            </p>
+            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ countLabel('requests', overview.month_requests) }}</p>
+            <p v-if="overview.month_missing_token_requests" class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+              {{ countLabel('partialUsage', overview.month_missing_token_requests) }}
+            </p>
           </div>
         </section>
 
@@ -52,24 +63,39 @@
           </nav>
 
           <section v-if="section === 'members'" :aria-label="tr('members')">
-            <div class="flex items-center justify-between gap-2 px-4 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
               <h2 class="text-base font-semibold">{{ tr('members') }} <span class="ml-1 text-sm font-normal text-gray-500 dark:text-dark-400">{{ overview.members.length }}</span></h2>
-              <button type="button" class="btn btn-secondary btn-sm" @click="openMember()">{{ tr('addMember') }}</button>
+              <div class="flex flex-wrap items-center gap-2">
+                <select v-if="overview.members.length > 1" v-model="memberOrder" class="input !w-auto !py-1.5 text-sm" :aria-label="tr('memberOrder')">
+                  <option value="cost">{{ tr('costOrder') }}</option>
+                  <option value="tokens">{{ tr('tokenOrder') }}</option>
+                </select>
+                <button type="button" class="btn btn-secondary btn-sm" @click="openMember()">{{ tr('addMember') }}</button>
+              </div>
             </div>
             <div v-if="!overview.members.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noMembers') }}</div>
             <div v-else class="overflow-x-auto">
               <table class="workspace-table">
                 <thead><tr><th>{{ tr('member') }}</th><th>{{ tr('weekUsed') }}</th><th>{{ tr('monthUsed') }}</th><th>{{ tr('available') }}</th><th>{{ tr('actions') }}</th></tr></thead>
                 <tbody>
-                  <tr v-for="member in overview.members" :key="member.id">
+                  <tr v-for="member in sortedMembers" :key="member.id">
                     <td>
                       <div class="flex items-center gap-2">
                         <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary-50 font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" aria-hidden="true">{{ Array.from(member.name)[0] }}</span>
                         <span class="font-medium">{{ member.name }}<small v-if="!member.active" class="block text-gray-500 dark:text-dark-400">{{ tr('inactive') }}</small></span>
                       </div>
                     </td>
-                    <td class="tabular-nums">{{ money(member.week_used) }}</td>
-                    <td class="tabular-nums">{{ money(member.month_used) }}</td>
+                    <td class="tabular-nums">
+                      <span class="font-medium">{{ spendMoney(member.week_used) }}</span>
+                      <span class="mt-0.5 block text-xs text-gray-500 dark:text-dark-400">{{ tokenLabel(member.week_tokens, member.week_missing_token_requests) }}</span>
+                    </td>
+                    <td class="tabular-nums">
+                      <span class="font-medium">{{ spendMoney(member.month_used) }}</span>
+                      <span class="mt-0.5 flex flex-wrap gap-x-2 text-xs text-gray-500 dark:text-dark-400">
+                        <span>{{ tokenLabel(member.month_tokens, member.month_missing_token_requests) }}</span>
+                        <span>{{ countLabel('requests', member.month_requests) }}</span>
+                      </span>
+                    </td>
                     <td class="font-semibold tabular-nums">{{ money(member.available) }}</td>
                     <td><div class="flex items-center gap-3">
                       <button v-if="member.active" type="button" class="workspace-link" @click="openGrant(member)">{{ tr('grant') }}</button>
@@ -96,10 +122,24 @@
             <p v-else-if="!usage.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noUsage') }}</p>
             <div v-else class="overflow-x-auto">
               <table class="workspace-table">
-                <thead><tr><th>{{ tr('date') }}</th><th>{{ tr('member') }}</th><th>{{ tr('model') }}</th><th>{{ tr('keyName') }}</th><th>{{ tr('usageCost') }}</th></tr></thead>
+                <thead><tr><th>{{ tr('date') }}</th><th>{{ tr('member') }}</th><th>{{ tr('model') }}</th><th>{{ tr('keyName') }}</th><th>Token</th><th>{{ tr('usageCost') }}</th></tr></thead>
                 <tbody><tr v-for="row in usage" :key="row.id">
                   <td>{{ beijingTime(row.created_at) }}</td><td>{{ row.member }}</td>
-                  <td class="font-medium">{{ row.model }}</td><td>{{ row.key_name || '—' }}</td><td class="tabular-nums">{{ chargeMoney(row.amount) }}</td>
+                  <td class="font-medium">{{ row.model }}</td><td>{{ row.key_name || '—' }}</td>
+                  <td class="tabular-nums">
+                    <template v-if="row.total_tokens != null">
+                      <span class="font-medium">{{ formatCount(row.total_tokens) }}</span>
+                      <span class="mt-0.5 flex flex-wrap gap-x-2 text-xs text-gray-500 dark:text-dark-400">
+                        <span v-if="row.input_tokens != null">{{ tr('inputTokens') }} {{ formatCount(row.input_tokens) }}</span>
+                        <span v-if="row.output_tokens != null">{{ tr('outputTokens') }} {{ formatCount(row.output_tokens) }}</span>
+                        <span v-if="row.cache_read_tokens">{{ tr('cacheReadTokens') }} {{ formatCount(row.cache_read_tokens) }}</span>
+                        <span v-if="row.cache_creation_tokens">{{ tr('cacheCreationTokens') }} {{ formatCount(row.cache_creation_tokens) }}</span>
+                      </span>
+                    </template>
+                    <span v-else class="text-xs text-gray-500 dark:text-dark-400">{{ tr('missingTokens') }}</span>
+                    <span v-if="row.image_count" class="block text-xs text-gray-500 dark:text-dark-400">{{ countLabel('imageCount', row.image_count) }}</span>
+                  </td>
+                  <td class="whitespace-nowrap tabular-nums">{{ chargeMoney(row.amount) }}</td>
                 </tr></tbody>
               </table>
             </div>
@@ -249,6 +289,11 @@ const keyForm = reactive<{ name: string; group_id: number | '' }>({ name: '', gr
 const keys = ref<ResearchKey[]>([])
 const issuedKey = ref('')
 const activeMembers = computed(() => overview.value?.members.filter(member => member.active) ?? [])
+const memberOrder = ref<'cost' | 'tokens'>('cost')
+const sortedMembers = computed(() => [...(overview.value?.members ?? [])].sort((left, right) => {
+  const tokenOrder = memberOrder.value === 'tokens'
+  return (tokenOrder ? right.month_tokens - left.month_tokens : right.month_used - left.month_used) || left.id - right.id
+}))
 const sections = ['members', 'usage', 'grants'] as const
 const schedules: ResearchSchedule[] = ['once', 'weekly', 'monthly']
 const section = ref<typeof sections[number]>('members')
@@ -256,13 +301,21 @@ const usage = ref<ResearchCharge[]>([])
 const usageMember = ref(0)
 const usageModel = ref('')
 const usageLoading = ref(false)
+const refreshingUsage = ref(false)
 const hasMoreUsage = ref(false)
 let usageQuery = 0
 const costFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 const chargeFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 8 })
+const numberFormat = new Intl.NumberFormat()
 const dateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' })
 const money = (amount: number) => costFormat.format(amount)
 const chargeMoney = (amount: number) => chargeFormat.format(amount)
+const spendMoney = (amount: number) => amount > 0 && amount < 0.01 ? chargeMoney(amount) : money(amount)
+const formatCount = (value: number) => numberFormat.format(value)
+const countLabel = (key: string, count: number) => t('researchWorkspace.' + key, { count: formatCount(count) })
+const tokenLabel = (tokens: number, missing: number) => missing && !tokens
+  ? tr('missingTokens')
+  : countLabel(missing ? 'partialTokens' : 'tokenCount', tokens)
 const beijingTime = (date: string) => dateFormat.format(new Date(date))
 
 function errorMessage(error: unknown, fallback = tr('error')) {
@@ -271,7 +324,22 @@ function errorMessage(error: unknown, fallback = tr('error')) {
 }
 
 async function refresh() {
-  if (workspaceID.value) overview.value = await api.overview(workspaceID.value)
+  const id = workspaceID.value
+  if (!id) return
+  const latest = await api.overview(id)
+  if (id === workspaceID.value) overview.value = latest
+}
+
+async function refreshUsage() {
+  refreshingUsage.value = true
+  try {
+    await refresh()
+    if (section.value === 'usage') await loadUsage()
+  } catch (error) {
+    app.showError(errorMessage(error, tr('loadFailed')))
+  } finally {
+    refreshingUsage.value = false
+  }
 }
 
 async function initialize(preferred?: number) {

@@ -208,10 +208,55 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 			return err
 		}
 		out.BaseUnallocated = cents(w.MonthlyBudget - w.ProjectBudget - baseCommitted)
+		if err := readOverviewUsage(ctx, tx, id, p, &out); err != nil {
+			return err
+		}
 		out.Grants, err = grantsForMonth(ctx, tx, id, p)
 		return err
 	})
 	return out, err
+}
+
+func readOverviewUsage(ctx context.Context, tx *sql.Tx, workspaceID int64, p periods, out *Overview) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT user_id,
+			COALESCE(SUM(total_tokens) FILTER (WHERE created_at >= $2), 0),
+			COALESCE(SUM(total_tokens) FILTER (WHERE created_at >= $3), 0),
+			COUNT(*) FILTER (WHERE created_at >= $2),
+			COUNT(*) FILTER (WHERE created_at >= $2 AND total_tokens IS NULL),
+			COUNT(*) FILTER (WHERE created_at >= $3 AND total_tokens IS NULL)
+		FROM research_charges
+		WHERE workspace_id = $1 AND created_at >= least($2, $3)
+		GROUP BY user_id
+	`, workspaceID, p.monthAt, p.weekAt)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	members := make(map[int64]*Member, len(out.Members))
+	for i := range out.Members {
+		member := &out.Members[i]
+		members[member.ID] = member
+	}
+	for rows.Next() {
+		var usage Member
+		if err := rows.Scan(&usage.ID, &usage.MonthTokens, &usage.WeekTokens, &usage.MonthRequests,
+			&usage.MonthMissingTokenRequests, &usage.WeekMissingTokenRequests); err != nil {
+			return err
+		}
+		out.MonthTokens += usage.MonthTokens
+		out.MonthRequests += usage.MonthRequests
+		out.MonthMissingTokenRequests += usage.MonthMissingTokenRequests
+		if member := members[usage.ID]; member != nil {
+			member.WeekTokens = usage.WeekTokens
+			member.MonthTokens = usage.MonthTokens
+			member.MonthRequests = usage.MonthRequests
+			member.WeekMissingTokenRequests = usage.WeekMissingTokenRequests
+			member.MonthMissingTokenRequests = usage.MonthMissingTokenRequests
+		}
+	}
+	return rows.Err()
 }
 
 func grantsForMonth(ctx context.Context, tx *sql.Tx, id int64, p periods) ([]Grant, error) {
@@ -243,7 +288,8 @@ func (s *Store) Usage(ctx context.Context, ownerID, id, userID, beforeID int64, 
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT c.id,c.user_id,m.name,c.model,COALESCE(k.name,''),c.request_id,c.base_charged+c.project_charged,c.created_at
+		SELECT c.id,c.user_id,m.name,c.model,COALESCE(k.name,''),c.request_id,c.base_charged+c.project_charged,c.created_at,
+			c.input_tokens,c.output_tokens,c.cache_creation_tokens,c.cache_read_tokens,c.total_tokens,c.image_count
 		FROM research_charges c JOIN research_members m ON m.user_id=c.user_id
 		LEFT JOIN api_keys k ON k.id=c.api_key_id
 		WHERE c.workspace_id=$1 AND ($2=0 OR c.user_id=$2) AND ($3=0 OR c.id<$3)
@@ -257,7 +303,8 @@ func (s *Store) Usage(ctx context.Context, ownerID, id, userID, beforeID int64, 
 	out := []Charge{}
 	for rows.Next() {
 		var c Charge
-		if err := rows.Scan(&c.ID, &c.UserID, &c.Member, &c.Model, &c.KeyName, &c.RequestID, &c.Amount, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Member, &c.Model, &c.KeyName, &c.RequestID, &c.Amount, &c.CreatedAt,
+			&c.InputTokens, &c.OutputTokens, &c.CacheCreationTokens, &c.CacheReadTokens, &c.TotalTokens, &c.ImageCount); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

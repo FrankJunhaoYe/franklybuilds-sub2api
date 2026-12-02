@@ -183,6 +183,9 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		managed, sufficient, err := workspace.Settle(ctx, tx, workspace.Settlement{
 			UserID: cmd.UserID, APIKeyID: cmd.APIKeyID, Model: cmd.Model,
 			RequestID: cmd.RequestID, Amount: cmd.BalanceCost, ReservationID: cmd.WorkspaceReservationID,
+			InputTokens: cmd.InputTokens, OutputTokens: cmd.OutputTokens,
+			CacheCreationTokens: cmd.CacheCreationTokens, CacheReadTokens: cmd.CacheReadTokens,
+			ImageCount: cmd.ImageCount,
 		})
 		if err != nil {
 			return err

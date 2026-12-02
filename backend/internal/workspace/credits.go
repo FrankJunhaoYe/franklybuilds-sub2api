@@ -288,12 +288,17 @@ func (s *Store) RenewInflightBalance(ctx context.Context, userID int64, requestI
 }
 
 type Settlement struct {
-	UserID        int64
-	APIKeyID      int64
-	Model         string
-	RequestID     string
-	ReservationID string
-	Amount        float64
+	UserID              int64
+	APIKeyID            int64
+	Model               string
+	RequestID           string
+	ReservationID       string
+	Amount              float64
+	InputTokens         int
+	OutputTokens        int
+	CacheCreationTokens int
+	CacheReadTokens     int
+	ImageCount          int
 }
 
 // Settle applies the workspace debit in the existing idempotent billing transaction.
@@ -344,9 +349,12 @@ func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (bool, bool, err
 		}
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO research_charges(workspace_id,user_id,api_key_id,model,request_id,base_charged,project_charged,quoted,created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-	`, id, charge.UserID, charge.APIKeyID, charge.Model, charge.RequestID, base, project, quoted, p.now)
+		INSERT INTO research_charges(
+			workspace_id,user_id,api_key_id,model,request_id,base_charged,project_charged,quoted,created_at,
+			input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,image_count
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+	`, id, charge.UserID, charge.APIKeyID, charge.Model, charge.RequestID, base, project, quoted, p.now,
+		charge.InputTokens, charge.OutputTokens, charge.CacheCreationTokens, charge.CacheReadTokens, charge.ImageCount)
 	return true, debit.Equal(quoted), err
 }
 

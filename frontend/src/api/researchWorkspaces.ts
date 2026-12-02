@@ -27,6 +27,11 @@ export interface ResearchMember extends ResearchMemberInput {
   available: number
   week_used: number
   month_used: number
+  week_tokens: number
+  week_missing_token_requests: number
+  month_tokens: number
+  month_requests: number
+  month_missing_token_requests: number
 }
 
 export type ResearchSchedule = 'once' | 'weekly' | 'monthly'
@@ -52,6 +57,9 @@ export interface ResearchOverview extends ResearchWorkspace {
   month: string
   used: number
   remaining: number
+  month_tokens: number
+  month_requests: number
+  month_missing_token_requests: number
   base_unallocated: number
   project_unallocated: number
   members: ResearchMember[]
@@ -68,6 +76,12 @@ export interface ResearchCharge {
   request_id: string
   amount: number
   created_at: string
+  input_tokens: number | null
+  output_tokens: number | null
+  cache_creation_tokens: number | null
+  cache_read_tokens: number | null
+  total_tokens: number | null
+  image_count: number | null
 }
 
 export interface ResearchKey {
