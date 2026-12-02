@@ -127,8 +127,24 @@ class ReleaseMatrixTest(unittest.TestCase):
             self.assertEqual((context / 'THIRD_PARTY_NOTICES.md').read_text(), Path('THIRD_PARTY_NOTICES.md').read_text())
             self.assertEqual((context / 'LICENSES/BEpusdt-GPL-3.0.txt').read_text(), Path('LICENSES/BEpusdt-GPL-3.0.txt').read_text())
 
+    def test_tag_push_requires_committed_version_to_match_tag(self):
+        release.VERSION_FILE.write_text('9.8.6-custom.0\n')
+        args = argparse.Namespace(ref='v9.8.7-custom.0', dry_run=False, simple=False, allow_version_mismatch=False)
+        with patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
+            with self.assertRaisesRegex(ValueError, "is '9.8.6-custom.0', expected '9.8.7-custom.0'"):
+                release.plan(args)
+
+    def test_manual_release_of_older_tag_warns_and_uses_tag_version(self):
+        release.VERSION_FILE.write_text('9.8.6-custom.0\n')
+        args = argparse.Namespace(ref='v9.8.7-custom.0', dry_run=False, simple=False, allow_version_mismatch=True)
+        with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
+            release.plan(args)
+        output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
+        self.assertEqual(output['version'], '9.8.7-custom.0')
+        self.assertEqual(release.VERSION_FILE.read_text(), '9.8.7-custom.0\n')
+
     def test_plan_requires_a_tag_for_publication(self):
-        args = argparse.Namespace(ref='main', dry_run=False, simple=False)
+        args = argparse.Namespace(ref='main', dry_run=False, simple=False, allow_version_mismatch=False)
         with patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
             with self.assertRaisesRegex(ValueError, 'version tag'):
                 release.plan(args)
@@ -145,8 +161,9 @@ class ReleaseMatrixTest(unittest.TestCase):
                 data = yaml.safe_load(Path('publisher.yaml').read_text())
                 self.assertIs(data['release']['prerelease'], False)
                 self.assertIs(data['release']['make_latest'], True)
+        release.VERSION_FILE.write_text('0.2.21-custom.10\n')
         with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
-            release.plan(argparse.Namespace(ref='v0.2.21-custom.10', dry_run=False, simple=False))
+            release.plan(argparse.Namespace(ref='v0.2.21-custom.10', dry_run=False, simple=False, allow_version_mismatch=False))
         output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
         self.assertEqual(output['version'], '0.2.21-custom.10')
         self.assertEqual(output['tag'], 'v0.2.21-custom.10')
