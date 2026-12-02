@@ -17,10 +17,12 @@ var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerpri
 
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
-	RequestID          string
-	APIKeyID           int64
-	RequestFingerprint string
-	RequestPayloadHash string
+	RequestID              string
+	APIKeyID               int64
+	RequestFingerprint     string
+	RequestPayloadHash     string
+	WorkspaceMember        bool
+	WorkspaceReservationID string
 
 	UserID              int64
 	AccountID           int64

@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/workspace"
 	"github.com/google/uuid"
 )
 
@@ -298,6 +299,9 @@ func (s *BillingCacheService) reserveInflightScope(ctx context.Context, res *Inf
 }
 
 func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, group *Group, subscription *UserSubscription, estimate float64, renew, capped bool) (*InflightReservation, error) {
+	if user.IsWorkspaceMember() {
+		return s.reserveWorkspaceCredit(ctx, user.ID, estimate, renew)
+	}
 	cfg, ok := s.inflightReservationConfig()
 	if !ok || user == nil {
 		return nil, nil
@@ -343,6 +347,30 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 	r.refs.Store(1)
 	if renewer, ok := s.cache.(InflightBalanceReservationRenewer); renew && ok && renewer != nil {
 		r.startRenewal(renewer)
+	}
+	return r, nil
+}
+
+func (s *BillingCacheService) reserveWorkspaceCredit(ctx context.Context, userID int64, estimate float64, renew bool) (*InflightReservation, error) {
+	if estimate <= 0 || math.IsNaN(estimate) || math.IsInf(estimate, 0) {
+		return nil, workspace.ErrUnpriced
+	}
+	if s.workspaces == nil {
+		return nil, ErrBillingServiceUnavailable
+	}
+	id := uuid.NewString()
+	ttl := defaultInflightReservationTTL
+	allowed, _, err := s.workspaces.ReserveInflightBalance(ctx, userID, id, estimate, 0, ttl)
+	if err != nil {
+		return nil, workspaceBillingError(err)
+	}
+	if !allowed {
+		return nil, workspace.ErrBalance
+	}
+	r := &InflightReservation{cache: s.workspaces, userID: userID, requestID: id, amount: estimate, ttl: ttl}
+	r.refs.Store(1)
+	if renew {
+		r.startRenewal(s.workspaces)
 	}
 	return r, nil
 }

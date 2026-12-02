@@ -9,6 +9,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -180,6 +181,18 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
 		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		managed := apiKey.User.IsWorkspaceMember()
+		if managed {
+			readOnly, supported := workspaceGatewayRoute(c.Request.Method, c.FullPath())
+			if !supported {
+				abortWorkspaceKey(c, service.ErrWorkspaceEndpoint)
+				return
+			}
+			if err := apiKeyService.CheckWorkspaceKey(c.Request.Context(), apiKey, readOnly); err != nil {
+				abortWorkspaceKey(c, err)
+				return
+			}
+		}
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -270,7 +283,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				}
 			} else {
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
-				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+				if !managed && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 					AbortWithError(c, 403, "INSUFFICIENT_BALANCE", "Insufficient account balance")
 					return
 				}
@@ -295,6 +308,36 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		c.Next()
 	}
+}
+
+// Workspace keys can use the text and synchronous image routes that participate
+// in workspace settlement. Separate task and realtime billing are excluded.
+func workspaceGatewayRoute(method, path string) (readOnly, supported bool) {
+	path = strings.TrimPrefix(path, "/backend-api/codex")
+	path = strings.TrimPrefix(path, "/v1/")
+	path = strings.TrimPrefix(path, "/")
+	switch method {
+	case http.MethodGet:
+		switch path {
+		case "models", "models/:model", "usage", "sub2api/billing":
+			return true, true
+		case "responses":
+			return false, true
+		}
+	case http.MethodPost:
+		switch path {
+		case "messages/count_tokens":
+			return true, true
+		case "messages", "responses", "responses/*subpath", "chat/completions", "embeddings", "images/generations", "images/edits":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func abortWorkspaceKey(c *gin.Context, err error) {
+	status, detail := infraerrors.ToHTTP(err)
+	AbortWithError(c, status, detail.Reason, detail.Message)
 }
 
 func apiKeyHeadersTooLarge(c *gin.Context) bool {

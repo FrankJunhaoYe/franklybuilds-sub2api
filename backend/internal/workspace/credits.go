@@ -1,0 +1,364 @@
+package workspace
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/shopspring/decimal"
+)
+
+// Caller locks the workspace before materializing dated grant installments.
+func refreshGrants(ctx context.Context, tx *sql.Tx, id int64, p periods) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO research_grant_allocations(rule_id, period_start, amount)
+		SELECT r.id, d.day::date, r.amount
+		FROM research_grant_rules r
+		CROSS JOIN generate_series($2::date::timestamp,
+			$2::date + INTERVAL '1 month' - INTERVAL '1 day', INTERVAL '1 day') d(day)
+		WHERE r.workspace_id = $1 AND NOT r.cancelled AND d.day >= r.starts_on
+		AND (
+			(r.schedule = 'once' AND d.day = r.starts_on)
+			OR (r.schedule = 'monthly' AND d.day = greatest(r.starts_on, $2::date))
+			OR (r.schedule = 'weekly' AND (d.day::date - r.starts_on) % 7 = 0)
+		)
+		ON CONFLICT (rule_id, period_start) DO NOTHING
+	`, id, p.month)
+	return err
+}
+
+func projectCommitted(ctx context.Context, tx *sql.Tx, id int64, p periods) (float64, error) {
+	var committed float64
+	err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(a.amount - a.reclaimed), 0)
+		FROM research_grant_allocations a JOIN research_grant_rules r ON r.id = a.rule_id
+		WHERE r.workspace_id = $1 AND a.period_start >= $2::date
+			AND a.period_start < $2::date + INTERVAL '1 month'
+	`, id, p.month).Scan(&committed)
+	return committed, err
+}
+
+func (s *Store) Grant(ctx context.Context, ownerID, id int64, in GrantInput) error {
+	return s.mutate(ctx, func(tx *sql.Tx) error {
+		w, err := owned(ctx, tx, ownerID, id, true)
+		if err != nil {
+			return err
+		}
+		p := currentPeriods()
+		var ruleID int64
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO research_grant_rules(workspace_id,user_id,amount,schedule,note,starts_on)
+			SELECT workspace_id,user_id,$3,$4,$5,$6::date FROM research_members
+			WHERE workspace_id = $1 AND user_id = $2 AND active
+			RETURNING id
+		`, id, in.UserID, cents(in.Amount), in.Schedule, in.Note, p.day).Scan(&ruleID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if in.Schedule != "once" {
+			var maxRecurring float64
+			err = tx.QueryRowContext(ctx, `
+				SELECT COALESCE(SUM(amount * CASE schedule WHEN 'weekly' THEN 5 ELSE 1 END),0)
+				FROM research_grant_rules WHERE workspace_id = $1 AND NOT cancelled AND schedule <> 'once'
+			`, id).Scan(&maxRecurring)
+			if err != nil {
+				return err
+			}
+			if maxRecurring > w.ProjectBudget {
+				return ErrBudget
+			}
+		}
+		if err := refreshGrants(ctx, tx, id, p); err != nil {
+			return err
+		}
+		committed, err := projectCommitted(ctx, tx, id, p)
+		if err != nil {
+			return err
+		}
+		if committed > w.ProjectBudget {
+			return ErrBudget
+		}
+		return nil
+	})
+}
+
+func (s *Store) Reclaim(ctx context.Context, ownerID, id, allocationID int64) error {
+	return s.mutate(ctx, func(tx *sql.Tx) error {
+		if _, err := owned(ctx, tx, ownerID, id, true); err != nil {
+			return err
+		}
+		p := currentPeriods()
+		result, err := tx.ExecContext(ctx, `
+			UPDATE research_grant_allocations a SET reclaimed = a.amount - a.spent
+			FROM research_grant_rules r
+			WHERE a.id = $1 AND a.rule_id = r.id AND r.workspace_id = $2
+				AND a.period_start >= $3::date AND a.period_start < $3::date + INTERVAL '1 month'
+				AND a.amount > a.spent + a.reclaimed
+		`, allocationID, id, p.month)
+		return requireChanged(result, err)
+	})
+}
+
+func (s *Store) CancelRule(ctx context.Context, ownerID, id, ruleID int64) error {
+	return s.mutate(ctx, func(tx *sql.Tx) error {
+		if _, err := owned(ctx, tx, ownerID, id, true); err != nil {
+			return err
+		}
+		p := currentPeriods()
+		result, err := tx.ExecContext(ctx, `
+			UPDATE research_grant_rules SET cancelled = TRUE
+			WHERE id = $1 AND workspace_id = $2 AND NOT cancelled AND schedule <> 'once'
+		`, ruleID, id)
+		if err := requireChanged(result, err); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE research_grant_allocations SET reclaimed = amount - spent
+			WHERE rule_id = $1 AND period_start > $2::date
+		`, ruleID, p.day)
+		return err
+	})
+}
+
+func requireChanged(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func memberWorkspace(ctx context.Context, tx *sql.Tx, userID int64) (int64, error) {
+	var id int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT w.id FROM research_members m JOIN research_workspaces w ON w.id = m.workspace_id
+		WHERE m.user_id = $1 FOR UPDATE OF w
+	`, userID).Scan(&id)
+	return id, err
+}
+
+const allowanceQuery = `
+	SELECT m.user_id, m.name, u.deleted_at IS NULL AND u.status = 'active' AND m.active,
+		m.base_limit, m.weekly_limit, m.monthly_limit, x.week_used, x.month_used,
+		greatest(m.base_limit-x.month_base,0),
+		COALESCE((
+			SELECT SUM(a.amount-a.spent-a.reclaimed) FROM research_grant_rules r
+			JOIN research_grant_allocations a ON a.rule_id = r.id
+			WHERE r.user_id = m.user_id AND a.period_start BETWEEN $5::date AND $6::date
+		),0),
+		CASE WHEN m.weekly_limit > 0 THEN greatest(m.weekly_limit-x.week_used,0) ELSE w.monthly_budget END,
+		CASE WHEN m.monthly_limit > 0 THEN greatest(m.monthly_limit-x.month_used,0) ELSE w.monthly_budget END,
+		greatest(w.monthly_budget - COALESCE((
+			SELECT SUM(base_charged+project_charged) FROM research_charges WHERE workspace_id = w.id AND created_at >= $3
+		),0),0)
+	FROM research_members m JOIN users u ON u.id = m.user_id
+	JOIN research_workspaces w ON w.id = m.workspace_id
+	CROSS JOIN LATERAL (
+		SELECT COALESCE(SUM(base_charged) FILTER (WHERE created_at >= $3),0) AS month_base,
+			COALESCE(SUM(base_charged+project_charged) FILTER (WHERE created_at >= $3),0) AS month_used,
+			COALESCE(SUM(base_charged+project_charged) FILTER (WHERE created_at >= $4),0) AS week_used
+		FROM research_charges WHERE user_id = m.user_id AND created_at >= least($3,$4)
+	) x
+	WHERE m.workspace_id = $1 AND ($2 = 0 OR m.user_id = $2)
+`
+
+type scanner interface{ Scan(...any) error }
+
+func scanAllowance(row scanner) (Member, Allowance, error) {
+	var m Member
+	var a Allowance
+	err := row.Scan(&m.ID, &m.Name, &m.Active, &m.BaseLimit, &m.WeeklyLimit, &m.MonthlyLimit,
+		&m.WeekUsed, &m.MonthUsed, &a.Base, &a.Project, &a.Weekly, &a.Monthly, &a.Pool)
+	if err == nil {
+		m.LoginCode = loginCode(m.ID)
+	}
+	a.Active = m.Active
+	if m.Active {
+		m.Available = a.Available()
+	}
+	return m, a, err
+}
+
+func keyAllowed(ctx context.Context, tx *sql.Tx, id, userID, keyID int64) (bool, error) {
+	var allowed bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM api_keys k
+			JOIN research_workspace_groups wg ON wg.group_id = k.group_id AND wg.workspace_id = $1
+			JOIN groups g ON g.id = wg.group_id
+			WHERE k.id = $2 AND k.user_id = $3 AND k.deleted_at IS NULL AND k.status = 'active'
+				AND (k.expires_at IS NULL OR k.expires_at > NOW()) AND `+supportedGroups+`
+		)
+	`, id, keyID, userID).Scan(&allowed)
+	return allowed, err
+}
+
+func (s *Store) Allowance(ctx context.Context, userID, keyID int64) (Allowance, error) {
+	var out Allowance
+	err := s.mutate(ctx, func(tx *sql.Tx) error {
+		id, err := memberWorkspace(ctx, tx, userID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrInactive
+		}
+		if err != nil {
+			return err
+		}
+		if keyID > 0 {
+			ok, err := keyAllowed(ctx, tx, id, userID, keyID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return ErrGroup
+			}
+		}
+		p := currentPeriods()
+		if err := refreshGrants(ctx, tx, id, p); err != nil {
+			return err
+		}
+		_, out, err = scanAllowance(tx.QueryRowContext(ctx, allowanceQuery, id, userID, p.monthAt, p.weekAt, p.month, p.day))
+		if err == nil && !out.Active {
+			return ErrInactive
+		}
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) ReserveInflightBalance(ctx context.Context, userID int64, requestID string, amount, _ float64, ttl time.Duration) (bool, float64, error) {
+	var allowed bool
+	var pending float64
+	err := s.mutate(ctx, func(tx *sql.Tx) error {
+		id, err := memberWorkspace(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		p := currentPeriods()
+		if err := refreshGrants(ctx, tx, id, p); err != nil {
+			return err
+		}
+		_, allowance, err := scanAllowance(tx.QueryRowContext(ctx, allowanceQuery, id, userID, p.monthAt, p.weekAt, p.month, p.day))
+		if err != nil {
+			return err
+		}
+		if err := allowance.Check(); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM research_reservations WHERE user_id = $1 AND expires_at <= $2`, userID, p.now); err != nil {
+			return err
+		}
+		err = tx.QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(amount),0) FROM research_reservations WHERE user_id = $1
+		`, userID).Scan(&pending)
+		if err != nil {
+			return err
+		}
+		estimate := decimal.NewFromFloat(amount).RoundCeil(8)
+		if estimate.Add(decimal.NewFromFloat(pending)).GreaterThan(decimal.NewFromFloat(allowance.Available())) {
+			return ErrBalance
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO research_reservations(id,user_id,amount,expires_at) VALUES ($1,$2,$3,$4)
+		`, requestID, userID, estimate, p.now.Add(ttl))
+		allowed = err == nil
+		return err
+	})
+	return allowed, pending, err
+}
+
+func (s *Store) ReleaseInflightBalance(ctx context.Context, userID int64, requestID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM research_reservations WHERE user_id = $1 AND id = $2`, userID, requestID)
+	return err
+}
+
+func (s *Store) RenewInflightBalance(ctx context.Context, userID int64, requestID string, ttl time.Duration) (bool, error) {
+	now := time.Now()
+	result, err := s.db.ExecContext(ctx, `UPDATE research_reservations SET expires_at = $3 WHERE user_id = $1 AND id = $2 AND expires_at > $4`, userID, requestID, now.Add(ttl), now)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+type Settlement struct {
+	UserID              int64
+	APIKeyID            int64
+	Model               string
+	RequestID           string
+	ReservationID       string
+	Amount              float64
+	InputTokens         int
+	OutputTokens        int
+	CacheCreationTokens int
+	CacheReadTokens     int
+	ImageCount          int
+}
+
+// Settle applies the workspace debit in the existing idempotent billing transaction.
+// A request's final cost may exceed its estimate. The site absorbs any unfunded remainder.
+func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (bool, bool, error) {
+	id, err := memberWorkspace(ctx, tx, charge.UserID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return true, false, err
+	}
+	p := currentPeriods()
+	if err := refreshGrants(ctx, tx, id, p); err != nil {
+		return true, false, err
+	}
+	_, allowance, err := scanAllowance(tx.QueryRowContext(ctx, allowanceQuery, id, charge.UserID, p.monthAt, p.weekAt, p.month, p.day))
+	if err != nil {
+		return true, false, err
+	}
+	var reserved float64
+	err = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(amount),0) FROM research_reservations WHERE user_id = $1 AND id <> $2 AND expires_at > $3
+	`, charge.UserID, charge.ReservationID, p.now).Scan(&reserved)
+	if err != nil {
+		return true, false, err
+	}
+	quoted := decimal.NewFromFloat(charge.Amount)
+	capacity := decimal.NewFromFloat(allowance.Available()).Sub(decimal.NewFromFloat(reserved))
+	debit := decimal.Min(quoted, decimal.Max(decimal.Zero, capacity))
+	base := decimal.Min(debit, decimal.NewFromFloat(allowance.Base))
+	project := debit.Sub(base)
+	if project.IsPositive() {
+		_, err = tx.ExecContext(ctx, `
+			WITH ranked AS (
+				SELECT a.id, a.amount-a.spent-a.reclaimed AS available,
+					COALESCE(sum(a.amount-a.spent-a.reclaimed) OVER (
+						ORDER BY a.period_start,a.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+					),0) AS earlier
+				FROM research_grant_allocations a JOIN research_grant_rules r ON r.id = a.rule_id
+				WHERE r.user_id = $1 AND a.period_start BETWEEN $2::date AND $3::date AND a.amount > a.spent+a.reclaimed
+			)
+			UPDATE research_grant_allocations a SET spent = spent + least(r.available,$4::numeric-r.earlier)
+			FROM ranked r WHERE a.id = r.id AND r.earlier < $4::numeric
+		`, charge.UserID, p.month, p.day, project)
+		if err != nil {
+			return true, false, err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO research_charges(
+			workspace_id,user_id,api_key_id,model,request_id,base_charged,project_charged,quoted,created_at,
+			input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,image_count
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+	`, id, charge.UserID, charge.APIKeyID, charge.Model, charge.RequestID, base, project, quoted, p.now,
+		charge.InputTokens, charge.OutputTokens, charge.CacheCreationTokens, charge.CacheReadTokens, charge.ImageCount)
+	return true, debit.Equal(quoted), err
+}
+
+var ErrUnpriced = infraerrors.BadRequest("WORKSPACE_UNPRICED", "暂时无法预估该请求的额度")

@@ -13,6 +13,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/workspace"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -105,6 +106,7 @@ type subscriptionCacheInvalidationPubSub interface {
 // BillingCacheService 计费缓存服务
 // 负责余额和订阅数据的缓存管理，提供高性能的计费资格检查
 type BillingCacheService struct {
+	workspaces            *workspace.Store
 	cache                 BillingCache
 	userRepo              UserRepository
 	subRepo               UserSubscriptionRepository
@@ -760,6 +762,17 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 
 	if isSubscriptionMode {
 		if err := s.checkSubscriptionEligibility(ctx, user.ID, group, subscription); err != nil {
+			return err
+		}
+	} else if user.IsWorkspaceMember() {
+		if s.workspaces == nil || apiKey == nil {
+			return ErrBillingServiceUnavailable
+		}
+		allowance, err := s.workspaces.Allowance(ctx, user.ID, apiKey.ID)
+		if err != nil {
+			return workspaceBillingError(err)
+		}
+		if err := allowance.Check(); err != nil {
 			return err
 		}
 	} else {

@@ -259,6 +259,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if requestID, _ := parent.Value(ctxkey.RequestID).(string); strings.TrimSpace(requestID) != "" {
 		base = context.WithValue(base, ctxkey.RequestID, strings.TrimSpace(requestID))
 	}
+	base = service.WithInflightReservation(base, service.InflightReservationFromContext(parent))
 	return base
 }
 
@@ -2789,6 +2790,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	defer inflightDone()
 	ctx = inflightCtx
+	workspaceMember := apiKey.User.IsWorkspaceMember()
+	var workspaceTurnHolds sync.Map
+	defer workspaceTurnHolds.Range(func(_, value any) bool {
+		value.(*service.InflightReservation).HandlerDone()
+		return true
+	})
 
 	// A WebSocket may outlive a key's remaining spending window. Recheck
 	// after acquiring turn slots, including the first account-selection wait.
@@ -3130,6 +3137,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					writeSecurityAuditWSError(ctx, wsConn, decision)
 					return service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
 				}
+				if workspaceMember {
+					if err := h.apiKeyService.CheckWorkspaceKey(ctx, apiKey, false); err != nil {
+						_, _, message, _ := billingErrorDetails(err)
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, err)
+					}
+					if previous, ok := workspaceTurnHolds.LoadAndDelete(turn); ok {
+						previous.(*service.InflightReservation).HandlerDone()
+					}
+					turnCtx, _, err := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(model, payload))
+					if err != nil {
+						_, _, message, _ := billingErrorDetails(err)
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, err)
+					}
+					workspaceTurnHolds.Store(turn, service.InflightReservationFromContext(turnCtx))
+				}
 				return nil
 			},
 			MapRequestModel: func(turn int, originalModel string) (string, error) {
@@ -3207,6 +3229,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return checkSimpleModeTurnBilling()
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
+				recordCtx := ctx
+				if workspaceMember {
+					if turn == 1 && result != nil && turnErr == nil {
+						defer inflightDone()
+					}
+					if held, ok := workspaceTurnHolds.LoadAndDelete(turn); ok {
+						reservation := held.(*service.InflightReservation)
+						recordCtx = service.WithInflightReservation(ctx, reservation)
+						defer reservation.HandlerDone()
+					}
+				}
 				turnStart := getTurnStart(turn)
 				cyberBlockBody := takeCyberTurnBody(turn)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
@@ -3285,7 +3318,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-				h.submitOpenAIUsageRecordTask(ctx, result, func(taskCtx context.Context) {
+				h.submitOpenAIUsageRecordTask(recordCtx, result, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             result,
 						APIKey:             turnBillingAPIKey,

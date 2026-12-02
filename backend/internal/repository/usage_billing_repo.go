@@ -9,6 +9,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/workspace"
 )
 
 type usageBillingRepository struct {
@@ -178,7 +179,22 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
-	if cmd.BalanceCost > 0 {
+	if cmd.WorkspaceMember {
+		managed, sufficient, err := workspace.Settle(ctx, tx, workspace.Settlement{
+			UserID: cmd.UserID, APIKeyID: cmd.APIKeyID, Model: cmd.Model,
+			RequestID: cmd.RequestID, Amount: cmd.BalanceCost, ReservationID: cmd.WorkspaceReservationID,
+			InputTokens: cmd.InputTokens, OutputTokens: cmd.OutputTokens,
+			CacheCreationTokens: cmd.CacheCreationTokens, CacheReadTokens: cmd.CacheReadTokens,
+			ImageCount: cmd.ImageCount,
+		})
+		if err != nil {
+			return err
+		}
+		if !managed {
+			return workspace.ErrInactive
+		}
+		result.BalanceOverdrafted = !sufficient
+	} else if cmd.BalanceCost > 0 {
 		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 		if err != nil {
 			return err

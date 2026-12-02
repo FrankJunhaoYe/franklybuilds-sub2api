@@ -176,6 +176,29 @@ func laneTestCommand(userID int64, requestID string, cost float64) *UsageBilling
 	return &UsageBillingCommand{RequestID: requestID, APIKeyID: 1, UserID: userID, BalanceCost: cost}
 }
 
+func TestUsageBillingLaneSettlesWorkspaceCommandsOneAtATime(t *testing.T) {
+	repo := newLaneTestRepo()
+	combiner := newLaneTestCombiner(repo, 4)
+	batch := make([]*usageBillingLaneRequest, 2)
+	for i, id := range []string{"workspace-a", "workspace-b"} {
+		cmd := laneTestCommand(1, id, 1)
+		cmd.WorkspaceMember = true
+		batch[i] = &usageBillingLaneRequest{
+			ctx: context.Background(), cmd: cmd, done: make(chan UsageBillingBatchOutcome, 1),
+		}
+	}
+
+	combiner.execute(batch)
+
+	for _, req := range batch {
+		outcome := <-req.done
+		require.NoError(t, outcome.Err)
+		require.True(t, outcome.Result.Applied)
+	}
+	require.Equal(t, []string{"workspace-a", "workspace-b"}, repo.applyCalls)
+	require.Empty(t, repo.batchCalls)
+}
+
 type laneTestResult struct {
 	requestID string
 	res       *UsageBillingApplyResult

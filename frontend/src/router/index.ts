@@ -50,6 +50,16 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/research-member',
+    name: 'ResearchMember',
+    component: () => import('@/views/auth/ResearchMemberView.vue'),
+    meta: {
+      requiresAuth: false,
+      title: 'Workspace member sign-in',
+      titleKey: 'researchWorkspace.memberSignIn'
+    }
+  },
+  {
     path: '/register',
     name: 'Register',
     component: () => import('@/views/auth/RegisterView.vue'),
@@ -238,6 +248,17 @@ const routes: RouteRecordRaw[] = [
       title: 'Usage Records',
       titleKey: 'usage.title',
       descriptionKey: 'usage.description'
+    }
+  },
+  {
+    path: '/research-workspaces',
+    name: 'ResearchWorkspaces',
+    component: () => import('@/views/user/ResearchWorkspaceView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Research workspaces',
+      titleKey: 'researchWorkspace.title'
     }
   },
   {

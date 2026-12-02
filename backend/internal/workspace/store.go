@@ -1,0 +1,331 @@
+package workspace
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"math"
+	"strings"
+	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/shopspring/decimal"
+)
+
+var (
+	ErrNotFound = infraerrors.NotFound("WORKSPACE_NOT_FOUND", "课题组或组内资源不存在")
+	ErrBudget   = infraerrors.Conflict("WORKSPACE_BUDGET_EXCEEDED", "额度超出可分配预算")
+	ErrWeekly   = infraerrors.TooManyRequests("WORKSPACE_WEEKLY_LIMIT", "成员已达到本周限额")
+	ErrMonthly  = infraerrors.TooManyRequests("WORKSPACE_MONTHLY_LIMIT", "成员已达到本月限额")
+	ErrBalance  = infraerrors.TooManyRequests("WORKSPACE_BALANCE", "成员可用额度不足")
+	ErrPool     = infraerrors.TooManyRequests("WORKSPACE_POOL_EXHAUSTED", "课题组本月预算已用完")
+	ErrInactive = infraerrors.Forbidden("WORKSPACE_MEMBER_INACTIVE", "课题组成员已停用")
+	ErrGroup    = infraerrors.Forbidden("WORKSPACE_GROUP", "该课题组无法使用这个模型分组")
+)
+
+const emailSuffix = "@research-workspace.invalid"
+
+func IsMemberEmail(email string) bool {
+	return strings.HasSuffix(email, emailSuffix)
+}
+
+type Store struct {
+	db *sql.DB
+}
+
+func NewStore(db *sql.DB) *Store { return &Store{db: db} }
+
+type Workspace struct {
+	ID            int64   `json:"id"`
+	Name          string  `json:"name"`
+	MonthlyBudget float64 `json:"monthly_budget"`
+	ProjectBudget float64 `json:"project_budget"`
+}
+
+type CreateInput struct {
+	OwnerEmail    string  `json:"owner_email" binding:"required,email,max=255"`
+	Name          string  `json:"name" binding:"required,max=80"`
+	MonthlyBudget float64 `json:"monthly_budget" binding:"gt=0,lte=1000000"`
+	ProjectBudget float64 `json:"project_budget" binding:"gte=0"`
+	GroupIDs      []int64 `json:"group_ids" binding:"required,min=1,max=30,dive,gt=0"`
+}
+
+type Group struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	Images   bool   `json:"images"`
+}
+
+type MemberInput struct {
+	Name         string  `json:"name" binding:"required,max=60"`
+	BaseLimit    float64 `json:"base_limit" binding:"gte=0,lte=1000000"`
+	WeeklyLimit  float64 `json:"weekly_limit" binding:"gte=0,lte=1000000"`
+	MonthlyLimit float64 `json:"monthly_limit" binding:"gte=0,lte=1000000"`
+}
+
+type Member struct {
+	ID int64 `json:"id"`
+	MemberInput
+	LoginCode                 string  `json:"login_code"`
+	Active                    bool    `json:"active"`
+	WeekUsed                  float64 `json:"week_used"`
+	MonthUsed                 float64 `json:"month_used"`
+	Available                 float64 `json:"available"`
+	WeekTokens                int64   `json:"week_tokens"`
+	MonthTokens               int64   `json:"month_tokens"`
+	MonthRequests             int64   `json:"month_requests"`
+	WeekMissingTokenRequests  int64   `json:"week_missing_token_requests"`
+	MonthMissingTokenRequests int64   `json:"month_missing_token_requests"`
+}
+
+type Allowance struct {
+	Base    float64
+	Project float64
+	Weekly  float64
+	Monthly float64
+	Pool    float64
+	Active  bool
+}
+
+func (a Allowance) Available() float64 {
+	funded, _ := decimal.NewFromFloat(a.Base).Add(decimal.NewFromFloat(a.Project)).Float64()
+	return max(0, min(funded, a.Weekly, a.Monthly, a.Pool))
+}
+
+func (a Allowance) Check() error {
+	switch {
+	case !a.Active:
+		return ErrInactive
+	case a.Pool <= 0:
+		return ErrPool
+	case a.Weekly <= 0:
+		return ErrWeekly
+	case a.Monthly <= 0:
+		return ErrMonthly
+	case a.Base+a.Project <= 0:
+		return ErrBalance
+	default:
+		return nil
+	}
+}
+
+type GrantInput struct {
+	UserID   int64   `json:"user_id" binding:"gt=0"`
+	Amount   float64 `json:"amount" binding:"gte=0.01,lte=1000000"`
+	Schedule string  `json:"schedule" binding:"required,oneof=once weekly monthly"`
+	Note     string  `json:"note" binding:"max=120"`
+}
+
+type Grant struct {
+	ID          int64   `json:"id"`
+	RuleID      int64   `json:"rule_id"`
+	UserID      int64   `json:"user_id"`
+	Member      string  `json:"member"`
+	Schedule    string  `json:"schedule"`
+	Note        string  `json:"note"`
+	PeriodStart string  `json:"period_start"`
+	Amount      float64 `json:"amount"`
+	Available   float64 `json:"available"`
+	Issued      bool    `json:"issued"`
+	Cancelled   bool    `json:"cancelled"`
+}
+
+type Overview struct {
+	Workspace
+	Month                     string   `json:"month"`
+	Used                      float64  `json:"used"`
+	Remaining                 float64  `json:"remaining"`
+	BaseUnallocated           float64  `json:"base_unallocated"`
+	ProjectUnallocated        float64  `json:"project_unallocated"`
+	MonthTokens               int64    `json:"month_tokens"`
+	MonthRequests             int64    `json:"month_requests"`
+	MonthMissingTokenRequests int64    `json:"month_missing_token_requests"`
+	Members                   []Member `json:"members"`
+	Groups                    []Group  `json:"groups"`
+	Grants                    []Grant  `json:"grants"`
+}
+
+type Charge struct {
+	ID                  int64     `json:"id"`
+	UserID              int64     `json:"user_id"`
+	Member              string    `json:"member"`
+	Model               string    `json:"model"`
+	KeyName             string    `json:"key_name"`
+	RequestID           string    `json:"request_id"`
+	Amount              float64   `json:"amount"`
+	CreatedAt           time.Time `json:"created_at"`
+	InputTokens         *int64    `json:"input_tokens"`
+	OutputTokens        *int64    `json:"output_tokens"`
+	CacheCreationTokens *int64    `json:"cache_creation_tokens"`
+	CacheReadTokens     *int64    `json:"cache_read_tokens"`
+	TotalTokens         *int64    `json:"total_tokens"`
+	ImageCount          *int64    `json:"image_count"`
+}
+
+type Key struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	GroupID int64  `json:"group_id"`
+	Status  string `json:"status"`
+	Key     string `json:"key,omitempty"`
+}
+
+type periods struct {
+	now     time.Time
+	day     string
+	month   string
+	monthAt time.Time
+	weekAt  time.Time
+}
+
+var cnTime = time.FixedZone("Asia/Shanghai", 8*60*60)
+
+func currentPeriods() periods {
+	now := time.Now().In(cnTime)
+	date := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, cnTime)
+	month := date.AddDate(0, 0, 1-date.Day())
+	week := date.AddDate(0, 0, -(int(date.Weekday())+6)%7)
+	return periods{now: now, day: date.Format(time.DateOnly), month: month.Format(time.DateOnly), monthAt: month, weekAt: week}
+}
+
+func (s *Store) mutate(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func owned(ctx context.Context, q queryer, ownerID, id int64, lock bool) (Workspace, error) {
+	var out Workspace
+	query := `SELECT id, name, monthly_budget, project_budget FROM research_workspaces WHERE id = $1 AND owner_id = $2`
+	if lock {
+		query += ` FOR UPDATE`
+	}
+	err := q.QueryRowContext(ctx, query, id, ownerID).Scan(&out.ID, &out.Name, &out.MonthlyBudget, &out.ProjectBudget)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return out, err
+}
+
+func (s *Store) List(ctx context.Context, ownerID int64) ([]Workspace, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, monthly_budget, project_budget FROM research_workspaces WHERE owner_id = $1 ORDER BY id`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Workspace{}
+	for rows.Next() {
+		var item Workspace
+		if err := rows.Scan(&item.ID, &item.Name, &item.MonthlyBudget, &item.ProjectBudget); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+const supportedGroups = `g.deleted_at IS NULL AND g.status = 'active' AND g.subscription_type = 'standard' AND g.platform IN ('openai','anthropic','composite')`
+
+func (s *Store) Groups(ctx context.Context) ([]Group, error) {
+	return listGroups(ctx, s.db, 0)
+}
+
+func listGroups(ctx context.Context, q queryer, id int64) ([]Group, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT g.id, g.name, g.platform, g.allow_image_generation
+		FROM groups g
+		WHERE `+supportedGroups+` AND ($1 = 0 OR EXISTS(
+			SELECT 1 FROM research_workspace_groups w WHERE w.group_id = g.id AND w.workspace_id = $1
+		)) ORDER BY g.name, g.id
+	`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Group{}
+	for rows.Next() {
+		var item Group
+		if err := rows.Scan(&item.ID, &item.Name, &item.Platform, &item.Images); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func cents(amount float64) float64 {
+	return math.Round(amount*100) / 100
+}
+
+func (s *Store) Create(ctx context.Context, in CreateInput) (Workspace, error) {
+	out := Workspace{Name: strings.TrimSpace(in.Name), MonthlyBudget: cents(in.MonthlyBudget), ProjectBudget: cents(in.ProjectBudget)}
+	if out.Name == "" || out.MonthlyBudget <= 0 || out.ProjectBudget > out.MonthlyBudget {
+		return Workspace{}, infraerrors.BadRequest("WORKSPACE_INPUT", "请输入名称，项目预算不得超过月预算")
+	}
+	err := s.mutate(ctx, func(tx *sql.Tx) error {
+		var owner int64
+		err := tx.QueryRowContext(ctx, `
+			SELECT id FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL AND status = 'active'
+				AND NOT EXISTS (SELECT 1 FROM research_members WHERE user_id = users.id)
+			ORDER BY id LIMIT 1
+		`, strings.TrimSpace(in.OwnerEmail)).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return infraerrors.BadRequest("WORKSPACE_OWNER", "未找到可作为主账号的站点用户")
+		}
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO research_workspaces(owner_id,name,monthly_budget,project_budget)
+			VALUES ($1,$2,$3,$4) RETURNING id
+		`, owner, out.Name, out.MonthlyBudget, out.ProjectBudget).Scan(&out.ID); err != nil {
+			return err
+		}
+		for _, groupID := range in.GroupIDs {
+			if _, err := bindGroup(ctx, tx, out.ID, groupID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+func bindGroup(ctx context.Context, tx *sql.Tx, id, groupID int64) (int64, error) {
+	var found int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT g.id FROM groups g WHERE g.id = $1 AND `+supportedGroups+` FOR SHARE
+	`, groupID).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrGroup
+	}
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO research_workspace_groups(workspace_id,group_id) VALUES ($1,$2) ON CONFLICT DO NOTHING
+	`, id, found)
+	return found, err
+}
+
+func randomToken() (string, error) {
+	var binary [32]byte
+	if _, err := rand.Read(binary[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(binary[:]), nil
+}
