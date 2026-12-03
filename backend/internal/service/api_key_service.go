@@ -495,13 +495,12 @@ func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group 
 
 // Create 创建API Key
 func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIKeyRequest) (*APIKey, error) {
+	return s.create(ctx, userID, 0, req)
+}
+
+func (s *APIKeyService) create(ctx context.Context, userID, workspaceID int64, req CreateAPIKeyRequest) (*APIKey, error) {
 	if err := validateCreateAPIKeyRequest(req); err != nil {
 		return nil, err
-	}
-	// 验证用户存在
-	user, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("get user: %w", err)
 	}
 
 	// 验证 IP 白名单格式
@@ -518,16 +517,23 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		}
 	}
 
-	// 验证分组权限（如果指定了分组）
-	if req.GroupID != nil {
-		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
-		if err != nil {
-			return nil, fmt.Errorf("get group: %w", err)
+	if workspaceID > 0 {
+		if err := s.checkWorkspaceMemberKeyGroup(ctx, workspaceID, req.GroupID); err != nil {
+			return nil, err
 		}
-
-		// 检查用户是否可以绑定该分组
-		if !s.canUserBindGroup(ctx, user, group) {
-			return nil, ErrGroupNotAllowed
+	} else {
+		user, err := s.userRepo.GetByID(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("get user: %w", err)
+		}
+		if req.GroupID != nil {
+			group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
+			if err != nil {
+				return nil, fmt.Errorf("get group: %w", err)
+			}
+			if !s.canUserBindGroup(ctx, user, group) {
+				return nil, ErrGroupNotAllowed
+			}
 		}
 	}
 
@@ -596,7 +602,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		return nil, fmt.Errorf("create api key: %w", err)
 	}
 
-	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+	afterAPIKeyCommit(ctx, func(ctx context.Context) { s.InvalidateAuthCacheByKey(ctx, apiKey.Key) })
 	s.compileAPIKeyIPRules(apiKey)
 
 	return apiKey, nil
@@ -795,6 +801,10 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 
 // Update 更新API Key
 func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req UpdateAPIKeyRequest) (*APIKey, error) {
+	return s.update(ctx, id, userID, 0, req)
+}
+
+func (s *APIKeyService) update(ctx context.Context, id, userID, workspaceID int64, req UpdateAPIKeyRequest) (*APIKey, error) {
 	if err := validateUpdateAPIKeyRequest(req); err != nil {
 		return nil, err
 	}
@@ -806,6 +816,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	// 验证所有权
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
+	}
+	if workspaceID > 0 && apiKey.Status == StatusAPIKeyDisabled {
+		return nil, ErrWorkspaceKeyRevoked
 	}
 
 	// 验证 IP 白名单格式
@@ -836,19 +849,18 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	}
 
 	if req.GroupID != nil {
-		// 验证分组权限
-		user, err := s.userRepo.GetByID(ctx, userID)
-		if err != nil {
-			return nil, fmt.Errorf("get user: %w", err)
-		}
-
-		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
-		if err != nil {
-			return nil, fmt.Errorf("get group: %w", err)
-		}
-
-		if !s.canUserBindGroup(ctx, user, group) {
-			return nil, ErrGroupNotAllowed
+		if workspaceID == 0 {
+			user, err := s.userRepo.GetByID(ctx, userID)
+			if err != nil {
+				return nil, fmt.Errorf("get user: %w", err)
+			}
+			group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
+			if err != nil {
+				return nil, fmt.Errorf("get group: %w", err)
+			}
+			if !s.canUserBindGroup(ctx, user, group) {
+				return nil, ErrGroupNotAllowed
+			}
 		}
 
 		apiKey.GroupID = req.GroupID
@@ -931,18 +943,25 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	if apiKey.Status != originalStatus {
 		fields.Status = true
 	}
+	// Maintenance may continue after group access is withdrawn. Binding a
+	// group or enabling a key (including automatic reactivation) needs access.
+	if workspaceID > 0 && (fields.GroupID || (fields.Status && apiKey.IsActive())) {
+		if err := s.checkWorkspaceMemberKeyGroup(ctx, workspaceID, apiKey.GroupID); err != nil {
+			return nil, err
+		}
+	}
 
 	if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
 		return nil, fmt.Errorf("update api key: %w", err)
 	}
 
-	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
 	s.compileAPIKeyIPRules(apiKey)
-
-	// Invalidate Redis rate limit cache so reset takes effect immediately
-	if resetRateLimit && s.rateLimitCacheInvalid != nil {
-		_ = s.rateLimitCacheInvalid.InvalidateAPIKeyRateLimit(ctx, apiKey.ID)
-	}
+	afterAPIKeyCommit(ctx, func(ctx context.Context) {
+		s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+		if resetRateLimit && s.rateLimitCacheInvalid != nil {
+			_ = s.rateLimitCacheInvalid.InvalidateAPIKeyRateLimit(ctx, apiKey.ID)
+		}
+	})
 
 	return apiKey, nil
 }
@@ -966,8 +985,10 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 
 	// 删除成功后再清理缓存,避免"缓存已清但删除失败"的竞态。
 	// 注意:不清零创建相关计数,否则"删除后反复新建"即可绕过创建限流。
-	s.InvalidateAuthCacheByKey(ctx, key)
-	s.lastUsedTouchL1.Delete(id)
+	afterAPIKeyCommit(ctx, func(ctx context.Context) {
+		s.InvalidateAuthCacheByKey(ctx, key)
+		s.lastUsedTouchL1.Delete(id)
+	})
 
 	return nil
 }

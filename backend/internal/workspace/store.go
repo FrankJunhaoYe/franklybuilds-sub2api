@@ -213,8 +213,12 @@ func (s *Store) mutate(ctx context.Context, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
-type queryer interface {
+type workspaceRowsQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+type queryer interface {
+	workspaceRowsQueryer
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
@@ -323,7 +327,7 @@ func (s *Store) Groups(ctx context.Context) ([]Group, error) {
 	return listGroups(ctx, s.db, 0)
 }
 
-func listGroups(ctx context.Context, q queryer, id int64) ([]Group, error) {
+func listGroups(ctx context.Context, q workspaceRowsQueryer, id int64) ([]Group, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT g.id, g.name, g.platform, g.allow_image_generation
 		FROM groups g

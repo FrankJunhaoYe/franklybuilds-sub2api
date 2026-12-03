@@ -244,13 +244,17 @@ func (s *Store) memberFromSession(ctx context.Context, token string) (memberIden
 	return memberFromSession(ctx, s.db, token)
 }
 
-func memberFromSession(ctx context.Context, q queryer, token string) (memberIdentity, error) {
+func memberFromSession(ctx context.Context, q workspaceRowsQueryer, token string) (memberIdentity, error) {
+	return lookupMemberSession(ctx, q, token, false)
+}
+
+func lookupMemberSession(ctx context.Context, q workspaceRowsQueryer, token string, lock bool) (memberIdentity, error) {
 	digest := digestMemberToken(token, sessionTokenPrefix)
 	if digest == nil {
 		return memberIdentity{}, ErrMemberSession
 	}
 	var identity memberIdentity
-	err := q.QueryRowContext(ctx, `
+	query := `
 		SELECT m.user_id, w.id, w.name
 		FROM research_member_sessions s
 		JOIN research_members m ON m.user_id = s.user_id
@@ -258,7 +262,11 @@ func memberFromSession(ctx context.Context, q queryer, token string) (memberIden
 		JOIN users u ON u.id = m.user_id
 		WHERE s.session_digest = $1 AND s.expires_at > now() AND m.active AND w.deleted_at IS NULL
 			AND u.status = 'active' AND u.deleted_at IS NULL
-	`, digest).Scan(&identity.userID, &identity.workspaceID, &identity.workspaceName)
+	`
+	if lock {
+		query += ` AND s.expires_at > clock_timestamp() FOR SHARE OF s, u`
+	}
+	err := scanWorkspaceRow(ctx, q, query, []any{digest}, &identity.userID, &identity.workspaceID, &identity.workspaceName)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrMemberSession
 	}

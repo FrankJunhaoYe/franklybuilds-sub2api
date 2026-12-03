@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -84,6 +85,9 @@ func jwtAuth(
 			AbortWithError(c, 401, "USER_INACTIVE", "User account is not active")
 			return
 		}
+		if !requireSiteAccount(c, authService, user) {
+			return
+		}
 
 		// Security: Validate TokenVersion to ensure token hasn't been invalidated
 		// This check ensures tokens issued before a password change are rejected
@@ -110,6 +114,15 @@ func jwtAuth(
 
 		c.Next()
 	}
+}
+
+func requireSiteAccount(c *gin.Context, authService *service.AuthService, user *service.User) bool {
+	if err := authService.RequireSiteAccount(c.Request.Context(), user); err != nil {
+		status, detail := infraerrors.ToHTTP(err)
+		AbortWithError(c, status, detail.Reason, detail.Message)
+		return false
+	}
+	return true
 }
 
 // Deprecated: prefer GetAuthSubjectFromContext in auth_subject.go.
