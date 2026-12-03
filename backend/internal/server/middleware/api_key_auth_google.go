@@ -143,7 +143,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 		if managed {
 			path := strings.TrimPrefix(c.FullPath(), "/antigravity")
 			readOnly := c.Request.Method == http.MethodGet && (path == "/v1beta/models" || path == "/v1beta/models/:model")
-			if !readOnly && !(c.Request.Method == http.MethodPost && path == "/v1beta/models/*modelAction") {
+			if !readOnly && (c.Request.Method != http.MethodPost || path != "/v1beta/models/*modelAction") {
 				abortWithGoogleError(c, 403, service.ErrWorkspaceEndpoint.Message)
 				return
 			}
