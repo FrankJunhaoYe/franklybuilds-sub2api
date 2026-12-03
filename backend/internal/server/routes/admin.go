@@ -33,7 +33,7 @@ func RegisterAdminRoutes(
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
 	if h.Workspace != nil {
-		h.Workspace.RegisterProvisioning(admin.Group("/research-workspaces"))
+		h.Workspace.RegisterAdmin(admin.Group("/research-workspaces"))
 	}
 	if h.Lottery != nil {
 		lottery := admin.Group("/lottery")

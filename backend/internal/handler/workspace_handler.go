@@ -23,8 +23,8 @@ func NewWorkspaceHandler(store *workspace.Store, keys *service.APIKeyService) *W
 // The caller's JWT supplies the owner. No endpoint accepts an owner ID.
 func (h *WorkspaceHandler) Register(group *gin.RouterGroup) {
 	group.GET("", h.list)
-	group.GET("/:workspaceID", h.overview)
-	group.GET("/:workspaceID/usage", h.usage)
+	group.GET("/:workspaceID", h.overview(false))
+	group.GET("/:workspaceID/usage", h.usage(false))
 	group.POST("/:workspaceID/members", h.saveMember)
 	group.PUT("/:workspaceID/members/:memberID", h.saveMember)
 	group.PUT("/:workspaceID/members/:memberID/status", h.setStatus)
@@ -37,15 +37,20 @@ func (h *WorkspaceHandler) Register(group *gin.RouterGroup) {
 	group.DELETE("/:workspaceID/rules/:ruleID", h.cancelRule)
 }
 
-func (h *WorkspaceHandler) RegisterProvisioning(group *gin.RouterGroup) {
-	group.POST("", h.requireAdmin, h.create)
-	group.GET("/groups", h.requireAdmin, h.groups)
+func (h *WorkspaceHandler) RegisterAdmin(group *gin.RouterGroup) {
+	group.Use(h.requireAdmin)
+	group.GET("", h.adminList)
+	group.POST("", h.create)
+	group.GET("/groups", h.groups)
+	group.GET("/:workspaceID", h.overview(true))
+	group.GET("/:workspaceID/usage", h.usage(true))
+	group.DELETE("/:workspaceID", h.deleteWorkspace)
 }
 
 func (h *WorkspaceHandler) requireAdmin(c *gin.Context) {
 	role, _ := middleware.GetUserRoleFromContext(c)
 	if role != service.RoleAdmin || c.GetString("auth_method") != service.AuditAuthMethodJWT {
-		response.Forbidden(c, "仅站点管理员可开通课题组")
+		response.Forbidden(c, "仅通过账号登录的站点管理员可管理课题组")
 		c.Abort()
 		return
 	}
@@ -97,6 +102,11 @@ func (h *WorkspaceHandler) list(c *gin.Context) {
 	workspaceResult(c, out, err)
 }
 
+func (h *WorkspaceHandler) adminList(c *gin.Context) {
+	out, err := h.store.ListAll(c.Request.Context())
+	workspaceResult(c, out, err)
+}
+
 func (h *WorkspaceHandler) groups(c *gin.Context) {
 	out, err := h.store.Groups(c.Request.Context())
 	workspaceResult(c, out, err)
@@ -111,26 +121,53 @@ func (h *WorkspaceHandler) create(c *gin.Context) {
 	workspaceResult(c, out, err)
 }
 
-func (h *WorkspaceHandler) overview(c *gin.Context) {
-	if id := workspaceParam(c, "workspaceID"); id != 0 {
-		out, err := h.store.Overview(c.Request.Context(), workspaceOwner(c), id)
+func (h *WorkspaceHandler) readOwner(c *gin.Context, id int64, admin bool) (int64, error) {
+	if admin {
+		return h.store.OwnerID(c.Request.Context(), id)
+	}
+	return workspaceOwner(c), nil
+}
+
+func (h *WorkspaceHandler) overview(admin bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := workspaceParam(c, "workspaceID")
+		if id == 0 {
+			return
+		}
+		ownerID, err := h.readOwner(c, id, admin)
+		if response.ErrorFrom(c, err) {
+			return
+		}
+		out, err := h.store.Overview(c.Request.Context(), ownerID, id)
 		workspaceResult(c, out, err)
 	}
 }
 
-func (h *WorkspaceHandler) usage(c *gin.Context) {
-	id := workspaceParam(c, "workspaceID")
-	if id == 0 {
-		return
+func (h *WorkspaceHandler) usage(admin bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := workspaceParam(c, "workspaceID")
+		if id == 0 {
+			return
+		}
+		member, before := workspaceQueryID(c, "member"), workspaceQueryID(c, "before")
+		model := c.Query("model")
+		if member < 0 || before < 0 || len(model) > 150 {
+			response.BadRequest(c, "筛选条件无效")
+			return
+		}
+		ownerID, err := h.readOwner(c, id, admin)
+		if response.ErrorFrom(c, err) {
+			return
+		}
+		out, err := h.store.Usage(c.Request.Context(), ownerID, id, member, before, model)
+		workspaceResult(c, out, err)
 	}
-	member, before := workspaceQueryID(c, "member"), workspaceQueryID(c, "before")
-	model := c.Query("model")
-	if member < 0 || before < 0 || len(model) > 150 {
-		response.BadRequest(c, "筛选条件无效")
-		return
+}
+
+func (h *WorkspaceHandler) deleteWorkspace(c *gin.Context) {
+	if id := workspaceParam(c, "workspaceID"); id != 0 {
+		workspaceResult(c, nil, h.store.Delete(c.Request.Context(), id))
 	}
-	out, err := h.store.Usage(c.Request.Context(), workspaceOwner(c), id, member, before, model)
-	workspaceResult(c, out, err)
 }
 
 func (h *WorkspaceHandler) saveMember(c *gin.Context) {

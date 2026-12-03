@@ -44,6 +44,12 @@ type Workspace struct {
 	ProjectBudget float64 `json:"project_budget"`
 }
 
+type AdminWorkspace struct {
+	Workspace
+	OwnerID    int64  `json:"owner_id"`
+	OwnerEmail string `json:"owner_email"`
+}
+
 type CreateInput struct {
 	OwnerEmail    string  `json:"owner_email" binding:"required,email,max=255"`
 	Name          string  `json:"name" binding:"required,max=80"`
@@ -214,7 +220,7 @@ type queryer interface {
 
 func owned(ctx context.Context, q queryer, ownerID, id int64, lock bool) (Workspace, error) {
 	var out Workspace
-	query := `SELECT id, name, monthly_budget, project_budget FROM research_workspaces WHERE id = $1 AND owner_id = $2`
+	query := `SELECT id, name, monthly_budget, project_budget FROM research_workspaces WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL`
 	if lock {
 		query += ` FOR UPDATE`
 	}
@@ -226,7 +232,7 @@ func owned(ctx context.Context, q queryer, ownerID, id int64, lock bool) (Worksp
 }
 
 func (s *Store) List(ctx context.Context, ownerID int64) ([]Workspace, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, monthly_budget, project_budget FROM research_workspaces WHERE owner_id = $1 ORDER BY id`, ownerID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, monthly_budget, project_budget FROM research_workspaces WHERE owner_id = $1 AND deleted_at IS NULL ORDER BY id`, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +246,61 @@ func (s *Store) List(ctx context.Context, ownerID int64) ([]Workspace, error) {
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ListAll(ctx context.Context) ([]AdminWorkspace, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT w.id, w.name, w.monthly_budget, w.project_budget, w.owner_id, u.email
+		FROM research_workspaces w JOIN users u ON u.id = w.owner_id
+		WHERE w.deleted_at IS NULL ORDER BY w.id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []AdminWorkspace{}
+	for rows.Next() {
+		var item AdminWorkspace
+		if err := rows.Scan(&item.ID, &item.Name, &item.MonthlyBudget, &item.ProjectBudget, &item.OwnerID, &item.OwnerEmail); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) OwnerID(ctx context.Context, id int64) (int64, error) {
+	var ownerID int64
+	err := s.db.QueryRowContext(ctx, `SELECT owner_id FROM research_workspaces WHERE id = $1 AND deleted_at IS NULL`, id).Scan(&ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return ownerID, err
+}
+
+func (s *Store) Delete(ctx context.Context, id int64) error {
+	return s.mutate(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE research_workspaces SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, id)
+		if err := requireChanged(result, err); err != nil {
+			return err
+		}
+		// The workspace lock serializes deletion with owner mutations and reservations.
+		// Keep the membership and billing records so accepted requests can still settle.
+		if _, err := tx.ExecContext(ctx, `UPDATE research_members SET active = FALSE WHERE workspace_id = $1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE research_member_credentials c SET invite_digest = NULL, invite_expires_at = NULL
+			FROM research_members m WHERE c.user_id = m.user_id AND m.workspace_id = $1
+		`, id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			DELETE FROM research_member_sessions s USING research_members m
+			WHERE s.user_id = m.user_id AND m.workspace_id = $1
+		`, id)
+		return err
+	})
 }
 
 const supportedGroups = `g.deleted_at IS NULL AND g.status = 'active' AND g.subscription_type = 'standard'`

@@ -3,24 +3,28 @@
     <div class="mx-auto max-w-7xl space-y-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">{{ overview?.name || tr('title') }}</h1>
+          <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">{{ selectedWorkspace?.name || tr('title') }}</h1>
+          <p v-if="selectedAdminWorkspace" class="mt-1 text-sm text-gray-500 dark:text-dark-400">
+            {{ tr('owner') }} {{ selectedAdminWorkspace.owner_email }}
+          </p>
           <p v-if="overview" class="mt-1 flex flex-wrap gap-x-2 text-sm text-gray-500 dark:text-dark-400">
             <span>{{ overview.month }}</span><span aria-hidden="true">·</span><span>{{ tr('conversion') }}</span>
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <select v-if="workspaces.length > 1" v-model.number="workspaceID" class="input !w-auto" :aria-label="tr('choose')" @change="changeWorkspace">
-            <option v-for="workspace in workspaces" :key="workspace.id" :value="workspace.id">{{ workspace.name }}</option>
+          <select v-if="workspaces.length > 1" v-model.number="workspaceID" class="input !w-auto max-w-full" :aria-label="tr('choose')" :disabled="loading || busy" @change="changeWorkspace">
+            <option v-for="workspace in workspaces" :key="workspace.id" :value="workspace.id">{{ workspaceLabel(workspace) }}</option>
           </select>
-          <button v-if="authStore.isAdmin" type="button" class="btn btn-secondary" @click="openCreate">{{ tr('create') }}</button>
+          <button v-if="authStore.isAdmin" type="button" class="btn btn-secondary" :disabled="loading || busy" @click="openCreate">{{ tr('create') }}</button>
+          <button v-if="selectedAdminWorkspace" type="button" class="btn btn-danger" :disabled="loading || busy" @click="openDelete(selectedAdminWorkspace)">{{ tr('deleteWorkspace') }}</button>
           <button v-if="overview" type="button" class="btn btn-secondary" :disabled="refreshingUsage" @click="refreshUsage">{{ tr('refreshUsage') }}</button>
-          <button v-if="overview" type="button" class="btn btn-primary" :disabled="!activeMembers.length" @click="openGrant()">{{ tr('grant') }}</button>
+          <button v-if="overview && canManage" type="button" class="btn btn-primary" :disabled="!activeMembers.length" @click="openGrant()">{{ tr('grant') }}</button>
         </div>
       </div>
 
       <div v-if="loading" class="card p-6 text-sm" role="status">{{ t('common.loading') }}</div>
       <div v-else-if="loadError" class="card p-6 text-sm text-red-600 dark:text-red-400" role="alert">{{ loadError }}</div>
-      <div v-else-if="!overview" class="card p-6 text-sm text-gray-500 dark:text-dark-400">{{ tr('noWorkspace') }}</div>
+      <div v-else-if="!selectedWorkspace" class="card p-6 text-sm text-gray-500 dark:text-dark-400">{{ tr(authStore.isAdmin ? 'noAdminWorkspaces' : 'noWorkspace') }}</div>
 
       <template v-if="overview">
         <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" :aria-label="tr('title')">
@@ -72,7 +76,7 @@
                   <option value="cost">{{ tr('costOrder') }}</option>
                   <option value="tokens">{{ tr('tokenOrder') }}</option>
                 </select>
-                <button type="button" class="btn btn-secondary btn-sm" @click="openMember()">{{ tr('addMember') }}</button>
+                <button v-if="canManage" type="button" class="btn btn-secondary btn-sm" @click="openMember()">{{ tr('addMember') }}</button>
               </div>
             </div>
             <div v-if="!overview.members.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noMembers') }}</div>
@@ -100,8 +104,8 @@
                     </td>
                     <td class="font-semibold tabular-nums">{{ money(member.available) }}</td>
                     <td><div class="flex items-center gap-3">
-                      <button v-if="member.active" type="button" class="workspace-link" @click="openGrant(member)">{{ tr('grant') }}</button>
-                      <button type="button" class="workspace-link" @click="openManage(member)">{{ tr('manage') }}</button>
+                      <button v-if="canManage && member.active" type="button" class="workspace-link" @click="openGrant(member)">{{ tr('grant') }}</button>
+                      <button v-if="canManage" type="button" class="workspace-link" @click="openManage(member)">{{ tr('manage') }}</button>
                       <button type="button" class="workspace-link" @click="showMemberUsage(member)">{{ tr('detail') }}</button>
                     </div></td>
                   </tr>
@@ -131,13 +135,13 @@
             <p v-if="!overview.grants.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noGrants') }}</p>
             <div v-else class="overflow-x-auto">
               <table class="workspace-table">
-                <thead><tr><th>{{ tr('date') }}</th><th>{{ tr('member') }}</th><th>{{ tr('schedule') }}</th><th>{{ tr('amount') }}</th><th>{{ tr('available') }}</th><th>{{ tr('actions') }}</th></tr></thead>
+                <thead><tr><th>{{ tr('date') }}</th><th>{{ tr('member') }}</th><th>{{ tr('schedule') }}</th><th>{{ tr('amount') }}</th><th>{{ tr('available') }}</th><th v-if="canManage">{{ tr('actions') }}</th></tr></thead>
                 <tbody><tr v-for="row in overview.grants" :key="row.id">
                   <td>{{ row.period_start }}</td><td>{{ row.member }}</td>
                   <td>{{ tr(row.schedule) }}<small v-if="row.note" class="block text-gray-500 dark:text-dark-400">{{ row.note }}</small><small v-if="row.cancelled" class="block text-gray-500 dark:text-dark-400">{{ tr('ruleStopped') }}</small></td>
                   <td class="tabular-nums">{{ money(row.amount) }}</td>
                   <td class="tabular-nums">{{ !row.issued && row.available > 0 ? tr('scheduled') : money(row.available) }}</td>
-                  <td><div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <td v-if="canManage"><div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <button v-if="row.available > 0" type="button" class="workspace-link" @click="confirmReclaim(row)">{{ tr('reclaim') }}</button>
                     <button v-if="row.schedule !== 'once' && !row.cancelled" type="button" class="workspace-link" @click="confirmCancel(row)">{{ tr('cancelRule') }}</button>
                   </div></td>
@@ -148,6 +152,19 @@
         </div>
       </template>
     </div>
+
+    <BaseDialog :show="dialog === 'delete'" :title="tr('deleteWorkspace')" width="narrow" @close="closeDialog">
+      <p class="text-sm text-gray-600 dark:text-dark-300">
+        {{ t('researchWorkspace.deleteConfirm', { name: pendingDelete?.name, owner: pendingDelete?.owner_email }) }}
+      </p>
+      <p v-if="dialogError" class="mt-3 text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-secondary" :disabled="busy" @click="closeDialog">{{ t('common.cancel') }}</button>
+          <button type="button" class="btn btn-danger" :disabled="busy || !pendingDelete" @click="deleteWorkspace">{{ t('common.delete') }}</button>
+        </div>
+      </template>
+    </BaseDialog>
 
     <BaseDialog :show="dialog === 'create'" :title="tr('setup')" @close="closeDialog">
       <form class="space-y-4" @submit.prevent="createWorkspace">
@@ -261,7 +278,7 @@ import ResearchUsageTable from '@/components/user/ResearchUsageTable.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import {
-  researchWorkspaces as api, type ResearchCharge, type ResearchCreateInput, type ResearchGrant,
+  researchWorkspaces as api, type AdminResearchWorkspace, type ResearchCharge, type ResearchCreateInput, type ResearchGrant,
   type ResearchGrantInput, type ResearchGroup, type ResearchKey, type ResearchMember, type ResearchMemberInput, type ResearchMemberInvite,
   type ResearchOverview, type ResearchSchedule, type ResearchWorkspace
 } from '@/api/researchWorkspaces'
@@ -271,14 +288,22 @@ const router = useRouter()
 const tr = (key: string) => t('researchWorkspace.' + key)
 const app = useAppStore()
 const authStore = useAuthStore()
-const workspaces = ref<ResearchWorkspace[]>([])
+const workspaces = ref<(ResearchWorkspace | AdminResearchWorkspace)[]>([])
 const overview = ref<ResearchOverview>()
 const workspaceID = ref(0)
+const selectedWorkspace = computed(() => workspaces.value.find(item => item.id === workspaceID.value))
+const selectedAdminWorkspace = computed(() => {
+  const item = selectedWorkspace.value
+  return item && 'owner_id' in item ? item : undefined
+})
+const canManage = computed(() => !authStore.isAdmin || selectedAdminWorkspace.value?.owner_id === authStore.user?.id)
+const readAPI = computed(() => authStore.isAdmin ? api.admin : api)
 const loading = ref(true)
 const loadError = ref('')
 const busy = ref(false)
 const dialogError = ref('')
-const dialog = ref<'create' | 'member' | 'grant' | 'manage'>()
+const dialog = ref<'create' | 'member' | 'grant' | 'manage' | 'delete'>()
+const pendingDelete = ref<AdminResearchWorkspace>()
 const selectedMember = ref<ResearchMember>()
 const platformGroups = ref<ResearchGroup[]>([])
 const createForm = reactive<ResearchCreateInput>({ owner_email: '', name: '', monthly_budget: 1000, project_budget: 500, group_ids: [] })
@@ -323,6 +348,10 @@ const tokenLabel = (tokens: number, missing: number) => missing && !tokens
   ? tr('missingTokens')
   : countLabel(missing ? 'partialTokens' : 'tokenCount', tokens)
 
+function workspaceLabel(item: ResearchWorkspace | AdminResearchWorkspace) {
+  return 'owner_email' in item ? `${item.name} (${item.owner_email} · #${item.id})` : item.name
+}
+
 function errorMessage(error: unknown, fallback = tr('error')) {
   if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') return error.message
   return fallback
@@ -331,7 +360,7 @@ function errorMessage(error: unknown, fallback = tr('error')) {
 async function refresh() {
   const id = workspaceID.value
   if (!id) return
-  const latest = await api.overview(id)
+  const latest = await readAPI.value.overview(id)
   if (id === workspaceID.value) overview.value = latest
 }
 
@@ -350,8 +379,11 @@ async function refreshUsage() {
 async function initialize(preferred?: number) {
   loading.value = true
   loadError.value = ''
+  workspaces.value = []
+  workspaceID.value = 0
+  overview.value = undefined
   try {
-    workspaces.value = await api.list()
+    workspaces.value = await readAPI.value.list()
     workspaceID.value = workspaces.value.find(item => item.id === preferred)?.id ?? workspaces.value[0]?.id ?? 0
     await changeWorkspace()
   } catch (error) {
@@ -362,6 +394,7 @@ async function initialize(preferred?: number) {
 }
 
 async function changeWorkspace() {
+  const id = workspaceID.value
   overview.value = undefined
   section.value = 'members'
   usageMember.value = 0
@@ -369,11 +402,12 @@ async function changeWorkspace() {
   usageQuery += 1
   usageLoading.value = false
   usage.value = []
+  hasMoreUsage.value = false
   loadError.value = ''
   try {
     await refresh()
   } catch (error) {
-    loadError.value = errorMessage(error, tr('loadFailed'))
+    if (id === workspaceID.value) loadError.value = errorMessage(error, tr('loadFailed'))
   }
 }
 
@@ -393,7 +427,7 @@ async function loadUsage(append = false) {
   usageLoading.value = true
   if (!append) usage.value = []
   try {
-    const rows = await api.usage(workspaceID.value, {
+    const rows = await readAPI.value.usage(workspaceID.value, {
       member: usageMember.value || undefined, model: usageModel.value || undefined,
       before: append ? usage.value.at(-1)?.id : undefined
     })
@@ -411,6 +445,7 @@ function closeDialog() {
   if (busy.value) return
   dialog.value = undefined
   dialogError.value = ''
+  pendingDelete.value = undefined
   issuedKey.value = ''
   inviteInfo.value = undefined
 }
@@ -445,6 +480,24 @@ function createWorkspace() {
     createForm.group_ids = []
     app.showSuccess(tr('saved'))
     await initialize(workspace.id)
+  })
+}
+
+function openDelete(workspace: AdminResearchWorkspace) {
+  dialogError.value = ''
+  pendingDelete.value = workspace
+  dialog.value = 'delete'
+}
+
+function deleteWorkspace() {
+  const workspace = pendingDelete.value
+  if (!workspace) return
+  return execute(async () => {
+    await api.admin.remove(workspace.id)
+    dialog.value = undefined
+    pendingDelete.value = undefined
+    app.showSuccess(tr('workspaceDeleted'))
+    await initialize()
   })
 }
 

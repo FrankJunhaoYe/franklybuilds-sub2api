@@ -1,8 +1,12 @@
 export default {
   title: "Research workspaces",
   create: "Create workspace",
+  deleteWorkspace: "Delete workspace",
+  deleteConfirm: "Delete “{name}” ({owner})? Members will lose access to sign-in and new API requests. Usage and billing history will be retained.",
+  workspaceDeleted: "Workspace deleted",
   choose: "Select workspace",
   noWorkspace: "You do not manage any workspaces yet.",
+  noAdminWorkspaces: "No workspaces have been created.",
   workspaceName: "Workspace name",
   owner: "Owner email",
   groups: "Model groups",

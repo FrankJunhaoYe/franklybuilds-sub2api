@@ -7,6 +7,11 @@ export interface ResearchWorkspace {
   project_budget: number
 }
 
+export interface AdminResearchWorkspace extends ResearchWorkspace {
+  owner_id: number
+  owner_email: string
+}
+
 export interface ResearchGroup {
   id: number
   name: string
@@ -111,14 +116,23 @@ export interface ResearchCreateInput {
 const root = '/research-workspaces'
 const adminRoot = '/admin' + root
 const path = (workspace: number) => `${root}/${workspace}`
+const adminPath = (workspace: number) => `${adminRoot}/${workspace}`
 const members = (workspace: number, member?: number) => `${path(workspace)}/members${member ? '/' + member : ''}`
+type UsageFilters = { member?: number; model?: string; before?: number }
 
 export const researchWorkspaces = {
   list: () => apiClient.get<ResearchWorkspace[]>(root).then(({ data }) => data),
+  admin: {
+    list: () => apiClient.get<AdminResearchWorkspace[]>(adminRoot).then(({ data }) => data),
+    overview: (workspace: number) => apiClient.get<ResearchOverview>(adminPath(workspace)).then(({ data }) => data),
+    usage: (workspace: number, params: UsageFilters) =>
+      apiClient.get<ResearchCharge[]>(adminPath(workspace) + '/usage', { params }).then(({ data }) => data),
+    remove: (workspace: number) => apiClient.delete(adminPath(workspace))
+  },
   groups: () => apiClient.get<ResearchGroup[]>(adminRoot + '/groups').then(({ data }) => data),
   create: (input: ResearchCreateInput) => apiClient.post<ResearchWorkspace>(adminRoot, input).then(({ data }) => data),
   overview: (workspace: number) => apiClient.get<ResearchOverview>(path(workspace)).then(({ data }) => data),
-  usage: (workspace: number, params: { member?: number; model?: string; before?: number }) =>
+  usage: (workspace: number, params: UsageFilters) =>
     apiClient.get<ResearchCharge[]>(path(workspace) + '/usage', { params }).then(({ data }) => data),
   saveMember: (workspace: number, member: number | undefined, input: ResearchMemberInput) =>
     member ? apiClient.put(members(workspace, member), input) : apiClient.post(members(workspace), input),

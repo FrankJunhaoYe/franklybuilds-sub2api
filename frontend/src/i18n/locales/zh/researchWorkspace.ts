@@ -1,8 +1,12 @@
 export default {
   title: "课题组管理",
   create: "开通课题组",
+  deleteWorkspace: "删除课题组",
+  deleteConfirm: "确定删除「{name}」（{owner}）？组内成员将无法登录或发起新的 API 调用，历史用量和扣费记录会保留。",
+  workspaceDeleted: "课题组已删除",
   choose: "选择课题组",
   noWorkspace: "当前账号尚未管理任何课题组。",
+  noAdminWorkspaces: "站内暂无课题组。",
   workspaceName: "课题组名称",
   owner: "主账号邮箱",
   groups: "模型分组",
