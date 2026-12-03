@@ -1,5 +1,5 @@
 import { buildApiUrl } from './url'
-import type { ResearchCharge, ResearchMember } from './researchWorkspaces'
+import type { ResearchCharge, ResearchGroup, ResearchKey, ResearchMember } from './researchWorkspaces'
 import type { ApiResponse } from '@/types'
 
 const researchMemberPath = '/research-member'
@@ -15,6 +15,11 @@ export interface MemberProfile {
   login_code: string
   workspace_name: string
   member: ResearchMember
+}
+
+interface MemberKeys {
+  groups: ResearchGroup[]
+  keys: ResearchKey[]
 }
 
 export class ResearchMemberError extends Error {
@@ -49,6 +54,9 @@ export const researchMember = {
   login: (login_code: string, password: string) => request<MemberSession>('/login', { post: { login_code, password } }),
   logout: (token: string) => request<null>('/logout', { token, post: {} }),
   profile: (token: string) => request<MemberProfile>('/me', { token }),
+  keys: (token: string) => request<MemberKeys>('/keys', { token }),
+  issueKey: (token: string, name: string, group_id: number) =>
+    request<ResearchKey>('/keys', { token, post: { name, group_id } }),
   usage: (token: string, before?: number) =>
     request<ResearchCharge[]>('/usage' + (before ? '?before=' + before : ''), { token })
 }

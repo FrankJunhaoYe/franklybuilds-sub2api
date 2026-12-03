@@ -138,6 +138,7 @@ export const researchWorkspaces = {
     member ? apiClient.put(members(workspace, member), input) : apiClient.post(members(workspace), input),
   setActive: (workspace: number, member: number, active: boolean) =>
     apiClient.put(members(workspace, member) + '/status', { active }),
+  deleteMember: (workspace: number, member: number) => apiClient.delete(members(workspace, member)),
   invite: (workspace: number, member: number) =>
     apiClient.post<ResearchMemberInvite>(members(workspace, member) + '/invite').then(({ data }) => data),
   keys: (workspace: number, member: number) =>
