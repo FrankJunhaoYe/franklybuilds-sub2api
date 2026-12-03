@@ -150,7 +150,7 @@ const allowanceQuery = `
 	SELECT m.user_id, m.name, u.deleted_at IS NULL AND u.status = 'active' AND m.active
 			AND owner.deleted_at IS NULL AND owner.status = 'active',
 		m.base_limit, m.weekly_limit, m.monthly_limit, x.week_used, x.month_used,
-		greatest(m.base_limit-x.month_base,0),
+		CASE WHEN m.deleted_at IS NULL THEN greatest(m.base_limit-x.month_base,0) ELSE 0 END,
 		COALESCE((
 			SELECT SUM(a.amount-a.spent-a.reclaimed) FROM research_grant_rules r
 			JOIN research_grant_allocations a ON a.rule_id = r.id

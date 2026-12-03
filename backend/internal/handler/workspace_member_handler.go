@@ -16,6 +16,8 @@ func (h *WorkspaceHandler) RegisterMemberWeb(group *gin.RouterGroup, activateLim
 	group.POST("/login", loginLimit, h.loginWorkspaceMember)
 	group.GET("/me", h.workspaceMemberOverview)
 	group.GET("/usage", h.workspaceMemberUsage)
+	group.GET("/keys", h.listMemberWebKeys)
+	group.POST("/keys", h.issueMemberWebKey)
 	group.POST("/logout", h.logoutWorkspaceMember)
 }
 
@@ -95,4 +97,18 @@ func (h *WorkspaceHandler) workspaceMemberUsage(c *gin.Context) {
 func (h *WorkspaceHandler) logoutWorkspaceMember(c *gin.Context) {
 	err := h.store.LogoutMember(c.Request.Context(), workspaceMemberBearer(c))
 	workspaceResult(c, gin.H{}, err)
+}
+
+func (h *WorkspaceHandler) listMemberWebKeys(c *gin.Context) {
+	out, err := h.store.ListMemberWebKeys(c.Request.Context(), workspaceMemberBearer(c))
+	workspaceResult(c, out, err)
+}
+
+func (h *WorkspaceHandler) issueMemberWebKey(c *gin.Context) {
+	var in workspaceKeyInput
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	if workspaceInput(c, &in) {
+		out, err := h.store.IssueMemberWebKey(c.Request.Context(), workspaceMemberBearer(c), in.GroupID, in.Name)
+		workspaceResult(c, out, err)
+	}
 }

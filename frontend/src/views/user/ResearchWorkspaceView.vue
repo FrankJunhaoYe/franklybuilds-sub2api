@@ -166,6 +166,19 @@
       </template>
     </BaseDialog>
 
+    <BaseDialog :show="dialog === 'deleteMember'" :title="tr('deleteMember')" width="narrow" @close="closeDialog">
+      <p class="text-sm text-gray-600 dark:text-dark-300">
+        {{ t('researchWorkspace.deleteMemberConfirm', { name: selectedMember?.name }) }}
+      </p>
+      <p v-if="dialogError" class="mt-3 text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-secondary" :disabled="busy" @click="closeDialog">{{ t('common.cancel') }}</button>
+          <button type="button" class="btn btn-danger" :disabled="busy || !selectedMember" @click="deleteMember">{{ t('common.delete') }}</button>
+        </div>
+      </template>
+    </BaseDialog>
+
     <BaseDialog :show="dialog === 'create'" :title="tr('setup')" @close="closeDialog">
       <form class="space-y-4" @submit.prevent="createWorkspace">
         <label class="block space-y-1"><span>{{ tr('workspaceName') }}</span><input v-model.trim="createForm.name" class="input" required maxlength="80" /></label>
@@ -225,6 +238,7 @@
         <div class="flex flex-wrap items-center gap-2">
           <button type="button" class="btn btn-secondary btn-sm" @click="openMember(selectedMember)">{{ tr('editMember') }}</button>
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="toggleMember">{{ tr(selectedMember.active ? 'pause' : 'resume') }}</button>
+          <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="confirmDeleteMember">{{ tr('deleteMember') }}</button>
         </div>
         <section v-if="selectedMember.active" class="space-y-2 border-b border-gray-100 pb-4 dark:border-dark-700">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -302,7 +316,7 @@ const loading = ref(true)
 const loadError = ref('')
 const busy = ref(false)
 const dialogError = ref('')
-const dialog = ref<'create' | 'member' | 'grant' | 'manage' | 'delete'>()
+const dialog = ref<'create' | 'member' | 'grant' | 'manage' | 'delete' | 'deleteMember'>()
 const pendingDelete = ref<AdminResearchWorkspace>()
 const selectedMember = ref<ResearchMember>()
 const platformGroups = ref<ResearchGroup[]>([])
@@ -580,6 +594,29 @@ function issueMemberInvite() {
   return execute(async () => {
     const member = selectedMember.value
     if (member?.active) inviteInfo.value = await api.invite(workspaceID.value, member.id)
+  })
+}
+
+function confirmDeleteMember() {
+  dialogError.value = ''
+  issuedKey.value = ''
+  inviteInfo.value = undefined
+  dialog.value = 'deleteMember'
+}
+
+function deleteMember() {
+  const member = selectedMember.value
+  if (!member) return
+  const id = workspaceID.value
+  return execute(async () => {
+    await api.deleteMember(id, member.id)
+    dialog.value = undefined
+    selectedMember.value = undefined
+    if (id === workspaceID.value) {
+      const latest = overview.value
+      if (latest) latest.members = latest.members.filter(item => item.id !== member.id)
+      await refreshUsage()
+    }
   })
 }
 

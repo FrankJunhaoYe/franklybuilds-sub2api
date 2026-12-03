@@ -22,8 +22,10 @@ func (s *Store) SaveMember(ctx context.Context, ownerID, id, userID int64, in Me
 		var duplicate bool
 		var baseCommitted, usedBase float64
 		err = tx.QueryRowContext(ctx, `
-			SELECT EXISTS(SELECT 1 FROM research_members WHERE workspace_id=$1 AND name=$2 AND user_id <> $3),
-				COALESCE((SELECT SUM(base_limit) FROM research_members WHERE workspace_id=$1 AND user_id <> $3),0),
+			SELECT EXISTS(SELECT 1 FROM research_members WHERE workspace_id=$1 AND name=$2 AND user_id <> $3 AND deleted_at IS NULL),
+				COALESCE((SELECT SUM(base_limit) FROM research_members WHERE workspace_id=$1 AND user_id <> $3 AND deleted_at IS NULL),0)
+					+ COALESCE((SELECT SUM(c.base_charged) FROM research_charges c JOIN research_members m ON m.user_id=c.user_id
+						WHERE c.workspace_id=$1 AND c.created_at >= $4 AND m.deleted_at IS NOT NULL),0),
 				COALESCE((SELECT SUM(base_charged) FROM research_charges WHERE workspace_id=$1 AND user_id=$3 AND created_at >= $4),0)
 		`, id, in.Name, userID, currentPeriods().monthAt).Scan(&duplicate, &baseCommitted, &usedBase)
 		if err != nil {
@@ -40,7 +42,7 @@ func (s *Store) SaveMember(ctx context.Context, ownerID, id, userID int64, in Me
 		if userID > 0 {
 			result, err := tx.ExecContext(ctx, `
 				UPDATE research_members SET name=$3,base_limit=$4,weekly_limit=$5,monthly_limit=$6
-				WHERE workspace_id=$1 AND user_id=$2
+				WHERE workspace_id=$1 AND user_id=$2 AND deleted_at IS NULL
 			`, id, userID, in.Name, in.BaseLimit, in.WeeklyLimit, in.MonthlyLimit)
 			return requireChanged(result, err)
 		}
@@ -49,9 +51,18 @@ func (s *Store) SaveMember(ctx context.Context, ownerID, id, userID int64, in Me
 			return err
 		}
 		err = tx.QueryRowContext(ctx, `
-			INSERT INTO users(email,password_hash,username,role,concurrency,restrict_public_groups,balance_notify_enabled)
-			VALUES ($1,'!', $2,'user',2,TRUE,FALSE) RETURNING id
-		`, token+emailSuffix, in.Name).Scan(&userID)
+			WITH member_id AS (
+				SELECT nextval(pg_get_serial_sequence('users','id')) AS id
+			), identity AS (
+				SELECT id, 'rw-' || id || $1::text AS email FROM member_id
+			)
+			INSERT INTO users(id,email,password_hash,username,role,concurrency,restrict_public_groups,balance_notify_enabled)
+			SELECT id,
+				CASE WHEN EXISTS (SELECT 1 FROM users WHERE email=identity.email AND deleted_at IS NULL)
+					THEN $3 ELSE email END,
+				'!', $2, 'user', 2, TRUE, FALSE
+			FROM identity RETURNING id
+		`, emailSuffix, in.Name, token+emailSuffix).Scan(&userID)
 		if err != nil {
 			return err
 		}
@@ -70,17 +81,56 @@ func (s *Store) SetActive(ctx context.Context, ownerID, id, userID int64, active
 			return err
 		}
 		result, err := tx.ExecContext(ctx, `
-			UPDATE research_members SET active=$3 WHERE workspace_id=$1 AND user_id=$2
+			UPDATE research_members SET active=$3 WHERE workspace_id=$1 AND user_id=$2 AND deleted_at IS NULL
 		`, id, userID, active)
 		if err := requireChanged(result, err); err != nil || active {
 			return err
 		}
+		return clearMemberAccess(ctx, tx, userID)
+	})
+}
+
+func clearMemberAccess(ctx context.Context, tx *sql.Tx, userID int64) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE research_member_credentials SET invite_digest = NULL, invite_expires_at = NULL WHERE user_id = $1
+	`, userID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM research_member_sessions WHERE user_id = $1`, userID)
+	return err
+}
+
+func (s *Store) DeleteMember(ctx context.Context, ownerID, id, userID int64) error {
+	return s.mutate(ctx, func(tx *sql.Tx) error {
+		if _, err := owned(ctx, tx, ownerID, id, true); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `
+			UPDATE research_members SET active=FALSE, deleted_at=NOW()
+			WHERE workspace_id=$1 AND user_id=$2 AND deleted_at IS NULL
+		`, id, userID)
+		if err := requireChanged(result, err); err != nil {
+			return err
+		}
+		if err := clearMemberAccess(ctx, tx, userID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE research_member_credentials SET invite_digest = NULL, invite_expires_at = NULL WHERE user_id = $1
+			UPDATE api_keys SET status='disabled', updated_at=NOW() WHERE user_id=$1 AND deleted_at IS NULL
 		`, userID); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM research_member_sessions WHERE user_id = $1`, userID)
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE research_grant_rules SET cancelled=TRUE WHERE workspace_id=$1 AND user_id=$2 AND NOT cancelled
+		`, id, userID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE research_grant_allocations a SET reclaimed=a.amount-a.spent
+			FROM research_grant_rules r
+			WHERE r.id=a.rule_id AND r.workspace_id=$1 AND r.user_id=$2
+				AND a.period_start >= $3::date AND a.amount > a.spent+a.reclaimed
+		`, id, userID, currentPeriods().month)
 		return err
 	})
 }
@@ -89,7 +139,11 @@ func (s *Store) Keys(ctx context.Context, ownerID, id, userID int64) ([]Key, err
 	if _, err := owned(ctx, s.db, ownerID, id, false); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	return listMemberKeys(ctx, s.db, id, userID)
+}
+
+func listMemberKeys(ctx context.Context, q queryer, id, userID int64) ([]Key, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT k.id,k.name,k.group_id,k.status FROM api_keys k JOIN research_members m ON m.user_id=k.user_id
 		WHERE m.workspace_id=$1 AND m.user_id=$2 AND k.deleted_at IS NULL AND k.group_id IS NOT NULL ORDER BY k.id DESC
 	`, id, userID)
@@ -109,20 +163,32 @@ func (s *Store) Keys(ctx context.Context, ownerID, id, userID int64) ([]Key, err
 }
 
 func (s *Store) IssueKey(ctx context.Context, ownerID, id, userID, groupID int64, name string) (Key, error) {
-	out := Key{GroupID: groupID, Name: strings.TrimSpace(name), Status: "active"}
-	if out.Name == "" {
-		return Key{}, infraerrors.BadRequest("WORKSPACE_KEY_NAME", "请输入密钥名称")
-	}
+	var out Key
 	err := s.mutate(ctx, func(tx *sql.Tx) error {
 		if _, err := owned(ctx, tx, ownerID, id, true); err != nil {
 			return err
 		}
-		token, err := randomToken()
-		if err != nil {
-			return err
-		}
-		out.Key = "sk-rw-" + token
-		err = tx.QueryRowContext(ctx, `
+		var err error
+		out, err = issueMemberKey(ctx, tx, id, userID, groupID, name)
+		return err
+	})
+	if err != nil {
+		return Key{}, err
+	}
+	return out, nil
+}
+
+func issueMemberKey(ctx context.Context, tx *sql.Tx, id, userID, groupID int64, name string) (Key, error) {
+	out := Key{GroupID: groupID, Name: strings.TrimSpace(name), Status: "active"}
+	if out.Name == "" {
+		return Key{}, infraerrors.BadRequest("WORKSPACE_KEY_NAME", "请输入密钥名称")
+	}
+	token, err := randomToken()
+	if err != nil {
+		return Key{}, err
+	}
+	out.Key = "sk-rw-" + token
+	err = tx.QueryRowContext(ctx, `
 			INSERT INTO api_keys(user_id,key,name,group_id)
 			SELECT m.user_id,$4,$5,g.id
 			FROM research_members m JOIN research_workspaces w ON w.id = m.workspace_id
@@ -131,12 +197,10 @@ func (s *Store) IssueKey(ctx context.Context, ownerID, id, userID, groupID int64
 			WHERE m.workspace_id=$1 AND m.user_id=$2 AND m.active
 				AND `+supportedGroups+` AND `+workspaceGroupAccess+`
 			RETURNING id
-		`, id, userID, groupID, out.Key, out.Name).Scan(&out.ID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		return err
-	})
+	`, id, userID, groupID, out.Key, out.Name).Scan(&out.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Key{}, ErrNotFound
+	}
 	if err != nil {
 		return Key{}, err
 	}
@@ -179,10 +243,13 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 			return err
 		}
 		out.ProjectUnallocated = cents(w.ProjectBudget - committed)
+		var baseCommitted float64
 		err = tx.QueryRowContext(ctx, `
-			SELECT COALESCE(SUM(base_charged+project_charged),0) FROM research_charges
-			WHERE workspace_id=$1 AND created_at >= $2
-		`, id, p.monthAt).Scan(&out.Used)
+			SELECT COALESCE(SUM(c.base_charged+c.project_charged),0),
+				COALESCE(SUM(c.base_charged) FILTER (WHERE m.deleted_at IS NOT NULL),0)
+			FROM research_charges c JOIN research_members m ON m.user_id=c.user_id
+			WHERE c.workspace_id=$1 AND c.created_at >= $2
+		`, id, p.monthAt).Scan(&out.Used, &baseCommitted)
 		if err != nil {
 			return err
 		}
@@ -194,11 +261,10 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 		if err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, allowanceQuery+` ORDER BY m.user_id`, id, 0, p.monthAt, p.weekAt, p.month, p.day)
+		rows, err := tx.QueryContext(ctx, allowanceQuery+` AND m.deleted_at IS NULL ORDER BY m.user_id`, id, 0, p.monthAt, p.weekAt, p.month, p.day)
 		if err != nil {
 			return err
 		}
-		var baseCommitted float64
 		for rows.Next() {
 			m, _, err := scanAllowance(rows)
 			if err != nil {

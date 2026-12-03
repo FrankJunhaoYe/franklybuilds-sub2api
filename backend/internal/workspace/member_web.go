@@ -12,6 +12,51 @@ type MemberWebOverview struct {
 	Member        Member `json:"member"`
 }
 
+type MemberWebKeys struct {
+	Groups []Group `json:"groups"`
+	Keys   []Key   `json:"keys"`
+}
+
+func (s *Store) ListMemberWebKeys(ctx context.Context, token string) (MemberWebKeys, error) {
+	identity, err := s.memberFromSession(ctx, token)
+	if err != nil {
+		return MemberWebKeys{}, err
+	}
+	groups, err := listGroups(ctx, s.db, identity.workspaceID)
+	if err != nil {
+		return MemberWebKeys{}, err
+	}
+	keys, err := listMemberKeys(ctx, s.db, identity.workspaceID, identity.userID)
+	return MemberWebKeys{Groups: groups, Keys: keys}, err
+}
+
+func (s *Store) IssueMemberWebKey(ctx context.Context, token string, groupID int64, name string) (Key, error) {
+	identity, err := s.memberFromSession(ctx, token)
+	if err != nil {
+		return Key{}, err
+	}
+	var key Key
+	err = s.mutate(ctx, func(tx *sql.Tx) error {
+		// Serialize issuance with removal or suspension, then revalidate the session.
+		if _, err := memberWorkspace(ctx, tx, identity.userID); err != nil {
+			return err
+		}
+		member, err := memberFromSession(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		key, err = issueMemberKey(ctx, tx, member.workspaceID, member.userID, groupID, name)
+		if errors.Is(err, ErrNotFound) {
+			return ErrGroup
+		}
+		return err
+	})
+	if err != nil {
+		return Key{}, err
+	}
+	return key, nil
+}
+
 func (s *Store) MemberWebOverview(ctx context.Context, token string) (MemberWebOverview, error) {
 	identity, err := s.memberFromSession(ctx, token)
 	if err != nil {

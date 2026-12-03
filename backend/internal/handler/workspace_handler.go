@@ -28,6 +28,7 @@ func (h *WorkspaceHandler) Register(group *gin.RouterGroup) {
 	group.POST("/:workspaceID/members", h.saveMember)
 	group.PUT("/:workspaceID/members/:memberID", h.saveMember)
 	group.PUT("/:workspaceID/members/:memberID/status", h.setStatus)
+	group.DELETE("/:workspaceID/members/:memberID", h.deleteMember)
 	group.POST("/:workspaceID/members/:memberID/invite", h.inviteWorkspaceMember)
 	group.GET("/:workspaceID/members/:memberID/keys", h.listKeys)
 	group.POST("/:workspaceID/members/:memberID/keys", h.issueKey)
@@ -218,6 +219,25 @@ func (h *WorkspaceHandler) listKeys(c *gin.Context) {
 	}
 }
 
+func (h *WorkspaceHandler) deleteMember(c *gin.Context) {
+	id := workspaceParam(c, "workspaceID")
+	if id == 0 {
+		return
+	}
+	if member := workspaceParam(c, "memberID"); member != 0 {
+		err := h.store.DeleteMember(c.Request.Context(), workspaceOwner(c), id, member)
+		if err == nil {
+			h.keys.InvalidateAuthCacheByUserID(c.Request.Context(), member)
+		}
+		workspaceResult(c, nil, err)
+	}
+}
+
+type workspaceKeyInput struct {
+	GroupID int64  `json:"group_id" binding:"gt=0"`
+	Name    string `json:"name" binding:"required,max=100"`
+}
+
 func (h *WorkspaceHandler) issueKey(c *gin.Context) {
 	id := workspaceParam(c, "workspaceID")
 	if id == 0 {
@@ -227,10 +247,7 @@ func (h *WorkspaceHandler) issueKey(c *gin.Context) {
 	if member == 0 {
 		return
 	}
-	var in struct {
-		GroupID int64  `json:"group_id" binding:"gt=0"`
-		Name    string `json:"name" binding:"required,max=100"`
-	}
+	var in workspaceKeyInput
 	if workspaceInput(c, &in) {
 		out, err := h.store.IssueKey(c.Request.Context(), workspaceOwner(c), id, member, in.GroupID, in.Name)
 		c.Header("Cache-Control", "no-store")
