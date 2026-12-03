@@ -5,6 +5,9 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -12,8 +15,11 @@ import (
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/workspace"
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -184,6 +190,97 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	allowance, err = store.Allowance(ctx, secondMember, secondKey.ID)
 	require.NoError(t, err)
 	require.NoError(t, allowance.Check())
+
+	list, err := store.ListAll(ctx)
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+	require.Equal(t, owner.Email, list[0].OwnerEmail)
+	ownerID, err := store.OwnerID(ctx, secondSpace.ID)
+	require.NoError(t, err)
+	require.Equal(t, owner.ID, ownerID)
+	_, err = store.Overview(ctx, other.ID, secondSpace.ID)
+	require.ErrorIs(t, err, workspace.ErrNotFound)
+
+	const adminPath = "/admin/research-workspaces"
+	router := gin.New()
+	// Inject the authenticated identity as the outer admin middleware would.
+	admin := router.Group(adminPath, func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: other.ID})
+		c.Set(string(middleware.ContextKeyUserRole), c.GetHeader("Test-Role"))
+		c.Set("auth_method", c.GetHeader("Test-Auth"))
+	})
+	handler.NewWorkspaceHandler(store, nil).RegisterAdmin(admin)
+	request := func(method, path, role, authMethod string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, method, path, nil)
+		req.Header.Set("Test-Role", role)
+		req.Header.Set("Test-Auth", authMethod)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	secondPath := fmt.Sprintf("%s/%d", adminPath, secondSpace.ID)
+	require.Equal(t, http.StatusForbidden, request(http.MethodGet, adminPath, service.RoleUser, service.AuditAuthMethodJWT).Code)
+	require.Equal(t, http.StatusForbidden, request(http.MethodDelete, secondPath, service.RoleUser, service.AuditAuthMethodJWT).Code)
+	require.Equal(t, http.StatusForbidden, request(http.MethodDelete, secondPath, service.RoleAdmin, service.AuditAuthMethodAdminAPIKey).Code)
+	rec := request(http.MethodGet, adminPath, service.RoleAdmin, service.AuditAuthMethodJWT)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), secondSpace.Name)
+	rec = request(http.MethodGet, secondPath, service.RoleAdmin, service.AuditAuthMethodJWT)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"owner_balance":5`)
+	rec = request(http.MethodGet, secondPath+"/usage", service.RoleAdmin, service.AuditAuthMethodJWT)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), charge.RequestID)
+
+	invite, err = store.InviteMember(ctx, owner.ID, secondSpace.ID, secondMember)
+	require.NoError(t, err)
+	secondSession, err := store.ActivateMember(ctx, invite.InviteToken, password)
+	require.NoError(t, err)
+	pendingInvite, err := store.InviteMember(ctx, owner.ID, secondSpace.ID, secondMember)
+	require.NoError(t, err)
+	pendingSession, err := store.LoginMember(ctx, secondSession.LoginCode, password)
+	require.NoError(t, err)
+	allowed, _, err = store.ReserveInflightBalance(ctx, secondMember, reservationID, 1, 0, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	rec = request(http.MethodDelete, secondPath, service.RoleAdmin, service.AuditAuthMethodJWT)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, http.StatusNotFound, request(http.MethodGet, secondPath, service.RoleAdmin, service.AuditAuthMethodJWT).Code)
+	require.ErrorIs(t, store.Delete(ctx, secondSpace.ID), workspace.ErrNotFound)
+	list, err = store.ListAll(ctx)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, space.ID, list[0].ID)
+	ownerList, err := store.List(ctx, owner.ID)
+	require.NoError(t, err)
+	require.Equal(t, []workspace.Workspace{space}, ownerList)
+	_, err = store.OwnerID(ctx, secondSpace.ID)
+	require.ErrorIs(t, err, workspace.ErrNotFound)
+	_, err = store.Overview(ctx, owner.ID, secondSpace.ID)
+	require.ErrorIs(t, err, workspace.ErrNotFound)
+	_, err = store.Usage(ctx, owner.ID, secondSpace.ID, 0, 0, "")
+	require.ErrorIs(t, err, workspace.ErrNotFound)
+	require.ErrorIs(t, store.SetActive(ctx, owner.ID, secondSpace.ID, secondMember, true), workspace.ErrNotFound)
+	_, err = store.ActivateMember(ctx, pendingInvite.InviteToken, password)
+	require.ErrorIs(t, err, workspace.ErrMemberInvite)
+	_, err = store.MemberWebOverview(ctx, pendingSession.AccessToken)
+	require.ErrorIs(t, err, workspace.ErrMemberSession)
+	_, err = store.LoginMember(ctx, secondSession.LoginCode, password)
+	require.ErrorIs(t, err, workspace.ErrMemberLogin)
+	_, err = store.Allowance(ctx, secondMember, secondKey.ID)
+	require.ErrorIs(t, err, workspace.ErrInactive)
+	_, _, err = store.ReserveInflightBalance(ctx, secondMember, "after-delete-"+suffix, 1, 0, time.Minute)
+	require.ErrorIs(t, err, workspace.ErrInactive)
+	charge.RequestID = "research-accepted-before-delete-" + suffix
+	charge.BalanceCost = 1
+	result, err = billing.Apply(ctx, charge)
+	require.NoError(t, err)
+	require.True(t, result.Applied)
+	require.False(t, result.BalanceOverdrafted)
+	var recordedCharges int
+	require.NoError(t, db.QueryRowContext(ctx,
+		"SELECT count(*) FROM research_charges WHERE workspace_id = $1", secondSpace.ID).Scan(&recordedCharges))
+	require.Equal(t, 2, recordedCharges)
 
 	require.NoError(t, store.SetActive(ctx, owner.ID, space.ID, memberID, false))
 	_, err = store.MemberWebOverview(ctx, session.AccessToken)
