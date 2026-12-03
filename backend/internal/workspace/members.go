@@ -51,9 +51,18 @@ func (s *Store) SaveMember(ctx context.Context, ownerID, id, userID int64, in Me
 			return err
 		}
 		err = tx.QueryRowContext(ctx, `
-			INSERT INTO users(email,password_hash,username,role,concurrency,restrict_public_groups,balance_notify_enabled)
-			VALUES ($1,'!', $2,'user',2,TRUE,FALSE) RETURNING id
-		`, token+emailSuffix, in.Name).Scan(&userID)
+			WITH member_id AS (
+				SELECT nextval(pg_get_serial_sequence('users','id')) AS id
+			), identity AS (
+				SELECT id, 'rw-' || id || $1::text AS email FROM member_id
+			)
+			INSERT INTO users(id,email,password_hash,username,role,concurrency,restrict_public_groups,balance_notify_enabled)
+			SELECT id,
+				CASE WHEN EXISTS (SELECT 1 FROM users WHERE email=identity.email AND deleted_at IS NULL)
+					THEN $3 ELSE email END,
+				'!', $2, 'user', 2, TRUE, FALSE
+			FROM identity RETURNING id
+		`, emailSuffix, in.Name, token+emailSuffix).Scan(&userID)
 		if err != nil {
 			return err
 		}

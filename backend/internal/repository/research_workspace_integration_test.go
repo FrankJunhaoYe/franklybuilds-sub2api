@@ -70,6 +70,11 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	memberUser, err := client.User.Get(ctx, memberID)
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("rw-%d@research-workspace.invalid", memberID), memberUser.Email)
+	require.True(t, workspace.IsMemberEmail(memberUser.Email))
+
 	_, err = store.InviteMember(ctx, other.ID, space.ID, memberID)
 	require.ErrorIs(t, err, workspace.ErrNotFound)
 	invite, err := store.InviteMember(ctx, owner.ID, space.ID, memberID)
