@@ -3,9 +3,11 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/googleapi"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -111,10 +113,6 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			abortWithGoogleError(c, 401, "User associated with API key not found")
 			return
 		}
-		if apiKey.User.IsWorkspaceMember() {
-			abortWithGoogleError(c, 403, "该接口暂未向课题组密钥开放")
-			return
-		}
 		if !apiKey.User.IsActive() {
 			MarkIngressRejected(c, IngressRejectUserInactive)
 			abortWithGoogleError(c, 401, "User account is not active")
@@ -139,6 +137,21 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			MarkIngressRejected(c, IngressRejectGroupNotAllowed)
 			abortWithGoogleError(c, 403, "API Key 所属专属分组不再允许当前用户使用")
 			return
+		}
+
+		managed := apiKey.User.IsWorkspaceMember()
+		if managed {
+			path := strings.TrimPrefix(c.FullPath(), "/antigravity")
+			readOnly := c.Request.Method == http.MethodGet && (path == "/v1beta/models" || path == "/v1beta/models/:model")
+			if !readOnly && (c.Request.Method != http.MethodPost || path != "/v1beta/models/*modelAction") {
+				abortWithGoogleError(c, 403, service.ErrWorkspaceEndpoint.Message)
+				return
+			}
+			if err := apiKeyService.CheckWorkspaceKey(c.Request.Context(), apiKey, readOnly); err != nil {
+				status, detail := infraerrors.ToHTTP(err)
+				abortWithGoogleError(c, status, detail.Message)
+				return
+			}
 		}
 
 		// 简易模式：跳过余额和订阅检查
@@ -210,7 +223,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 
 			c.Set(string(ContextKeySubscription), subscription)
 		} else {
-			if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+			if !managed && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 				abortWithGoogleError(c, 403, "Insufficient account balance")
 				return
 			}

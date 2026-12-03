@@ -180,7 +180,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 	}
 
 	if cmd.WorkspaceMember {
-		managed, sufficient, err := workspace.Settle(ctx, tx, workspace.Settlement{
+		ownerID, sufficient, err := workspace.Settle(ctx, tx, workspace.Settlement{
 			UserID: cmd.UserID, APIKeyID: cmd.APIKeyID, Model: cmd.Model,
 			RequestID: cmd.RequestID, Amount: cmd.BalanceCost, ReservationID: cmd.WorkspaceReservationID,
 			InputTokens: cmd.InputTokens, OutputTokens: cmd.OutputTokens,
@@ -190,9 +190,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		if err != nil {
 			return err
 		}
-		if !managed {
-			return workspace.ErrInactive
-		}
+		result.WorkspaceBalanceOwnerID = ownerID
 		result.BalanceOverdrafted = !sufficient
 	} else if cmd.BalanceCost > 0 {
 		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)

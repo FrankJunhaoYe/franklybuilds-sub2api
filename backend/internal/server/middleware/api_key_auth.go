@@ -314,6 +314,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 // in workspace settlement. Separate task and realtime billing are excluded.
 func workspaceGatewayRoute(method, path string) (readOnly, supported bool) {
 	path = strings.TrimPrefix(path, "/backend-api/codex")
+	path = strings.TrimPrefix(path, "/antigravity")
 	path = strings.TrimPrefix(path, "/v1/")
 	path = strings.TrimPrefix(path, "/")
 	switch method {
@@ -481,7 +482,8 @@ func validateAPIKeyGroupAllowed(apiKey *service.APIKey) bool {
 		return true
 	}
 	group := apiKey.Group
-	if group.IsSubscriptionType() {
+	if group.IsSubscriptionType() || apiKey.User.IsWorkspaceMember() {
+		// Workspace middleware checks the key against the owner's live group access.
 		return true
 	}
 	return apiKey.User.CanBindGroup(group.ID, group.IsExclusive)

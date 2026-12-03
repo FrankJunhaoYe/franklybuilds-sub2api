@@ -23,10 +23,11 @@
       <div v-else-if="!overview" class="card p-6 text-sm text-gray-500 dark:text-dark-400">{{ tr('noWorkspace') }}</div>
 
       <template v-if="overview">
-        <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" :aria-label="tr('budget')">
+        <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" :aria-label="tr('title')">
           <div class="card p-4">
-            <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('budget') }}</p>
-            <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.monthly_budget) }}</p>
+            <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('ownerBalance') }}</p>
+            <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.owner_balance) }}</p>
+            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ tr('ownerBalanceHint') }}</p>
           </div>
           <div class="card p-4">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('used') }}</p>
@@ -36,6 +37,7 @@
           <div class="card p-4">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('remaining') }}</p>
             <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.remaining) }}</p>
+            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ tr('budget') }} {{ money(overview.monthly_budget) }}</p>
           </div>
           <div class="card p-4">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('monthTokens') }}</p>
@@ -156,6 +158,7 @@
           <label class="block space-y-1"><span>{{ tr('projectBudget') }}</span><input v-model.number="createForm.project_budget" class="input" type="number" min="0" step="0.01" required /></label>
         </div>
         <fieldset class="space-y-2"><legend class="mb-2 font-medium">{{ tr('groups') }}</legend>
+          <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('defaultGroups') }}</p>
           <p v-if="!platformGroups.length" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noGroups') }}</p>
           <label v-for="group in platformGroups" :key="group.id" class="flex items-center gap-2 text-sm">
             <input v-model="createForm.group_ids" type="checkbox" :value="group.id" />
@@ -163,7 +166,7 @@
           </label>
         </fieldset>
         <p v-if="dialogError" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
-        <div class="flex justify-end gap-2"><button type="button" class="btn btn-secondary" @click="closeDialog">{{ tr('cancel') }}</button><button type="submit" class="btn btn-primary" :disabled="busy || !createForm.group_ids.length">{{ tr('create') }}</button></div>
+        <div class="flex justify-end gap-2"><button type="button" class="btn btn-secondary" @click="closeDialog">{{ tr('cancel') }}</button><button type="submit" class="btn btn-primary" :disabled="busy">{{ tr('create') }}</button></div>
       </form>
     </BaseDialog>
 

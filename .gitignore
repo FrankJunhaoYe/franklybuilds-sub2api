@@ -152,6 +152,7 @@ docs/*
 !docs/PLUGIN_DEVELOPMENT.md
 !docs/channel-monitor-v2-safe-defaults.md
 !docs/FORK_UPDATE_TRACKING.md
+!docs/research-workspaces.md
 !docs/codex-credits.md
 !docs/legal/
 !docs/legal/*.md

@@ -147,7 +147,8 @@ func memberWorkspace(ctx context.Context, tx *sql.Tx, userID int64) (int64, erro
 }
 
 const allowanceQuery = `
-	SELECT m.user_id, m.name, u.deleted_at IS NULL AND u.status = 'active' AND m.active,
+	SELECT m.user_id, m.name, u.deleted_at IS NULL AND u.status = 'active' AND m.active
+			AND owner.deleted_at IS NULL AND owner.status = 'active',
 		m.base_limit, m.weekly_limit, m.monthly_limit, x.week_used, x.month_used,
 		greatest(m.base_limit-x.month_base,0),
 		COALESCE((
@@ -159,9 +160,11 @@ const allowanceQuery = `
 		CASE WHEN m.monthly_limit > 0 THEN greatest(m.monthly_limit-x.month_used,0) ELSE w.monthly_budget END,
 		greatest(w.monthly_budget - COALESCE((
 			SELECT SUM(base_charged+project_charged) FROM research_charges WHERE workspace_id = w.id AND created_at >= $3
-		),0),0)
+		),0),0),
+		CASE WHEN owner.deleted_at IS NULL THEN owner.balance ELSE 0 END
 	FROM research_members m JOIN users u ON u.id = m.user_id
 	JOIN research_workspaces w ON w.id = m.workspace_id
+	JOIN users owner ON owner.id = w.owner_id
 	CROSS JOIN LATERAL (
 		SELECT COALESCE(SUM(base_charged) FILTER (WHERE created_at >= $3),0) AS month_base,
 			COALESCE(SUM(base_charged+project_charged) FILTER (WHERE created_at >= $3),0) AS month_used,
@@ -177,7 +180,7 @@ func scanAllowance(row scanner) (Member, Allowance, error) {
 	var m Member
 	var a Allowance
 	err := row.Scan(&m.ID, &m.Name, &m.Active, &m.BaseLimit, &m.WeeklyLimit, &m.MonthlyLimit,
-		&m.WeekUsed, &m.MonthUsed, &a.Base, &a.Project, &a.Weekly, &a.Monthly, &a.Pool)
+		&m.WeekUsed, &m.MonthUsed, &a.Base, &a.Project, &a.Weekly, &a.Monthly, &a.Pool, &a.Wallet)
 	if err == nil {
 		m.LoginCode = loginCode(m.ID)
 	}
@@ -193,10 +196,11 @@ func keyAllowed(ctx context.Context, tx *sql.Tx, id, userID, keyID int64) (bool,
 	err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM api_keys k
-			JOIN research_workspace_groups wg ON wg.group_id = k.group_id AND wg.workspace_id = $1
-			JOIN groups g ON g.id = wg.group_id
+			JOIN groups g ON g.id = k.group_id
+			JOIN research_workspaces w ON w.id = $1
+			JOIN users owner ON owner.id = w.owner_id
 			WHERE k.id = $2 AND k.user_id = $3 AND k.deleted_at IS NULL AND k.status = 'active'
-				AND (k.expires_at IS NULL OR k.expires_at > NOW()) AND `+supportedGroups+`
+				AND (k.expires_at IS NULL OR k.expires_at > NOW()) AND `+supportedGroups+` AND `+workspaceGroupAccess+`
 		)
 	`, id, keyID, userID).Scan(&allowed)
 	return allowed, err
@@ -234,11 +238,55 @@ func (s *Store) Allowance(ctx context.Context, userID, keyID int64) (Allowance, 
 	return out, err
 }
 
+// Take the workspace lock before the owner lock in both reserve and settle.
+func lockOwnerWallet(ctx context.Context, tx *sql.Tx, workspaceID int64) (int64, error) {
+	var ownerID int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT owner.id FROM research_workspaces w
+		JOIN users owner ON owner.id = w.owner_id
+		WHERE w.id = $1 FOR UPDATE OF owner
+	`, workspaceID).Scan(&ownerID)
+	return ownerID, err
+}
+
+type reservations struct {
+	member, pool, wallet float64
+}
+
+func (a Allowance) availableAfterReservations(pending reservations) decimal.Decimal {
+	member := decimal.Min(
+		decimal.NewFromFloat(a.Base).Add(decimal.NewFromFloat(a.Project)),
+		decimal.NewFromFloat(a.Weekly),
+		decimal.NewFromFloat(a.Monthly),
+	).Sub(decimal.NewFromFloat(pending.member))
+	pool := decimal.NewFromFloat(a.Pool).Sub(decimal.NewFromFloat(pending.pool))
+	wallet := decimal.NewFromFloat(a.Wallet).Sub(decimal.NewFromFloat(pending.wallet))
+	return decimal.Max(decimal.Zero, decimal.Min(member, pool, wallet))
+}
+
+func readReservations(ctx context.Context, tx *sql.Tx, ownerID, workspaceID, userID int64, excludedID string, now time.Time) (reservations, error) {
+	var out reservations
+	err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(r.amount) FILTER (WHERE m.user_id = $3),0),
+			COALESCE(SUM(r.amount) FILTER (WHERE w.id = $2),0),
+			COALESCE(SUM(r.amount),0)
+		FROM research_reservations r
+		JOIN research_members m ON m.user_id = r.user_id
+		JOIN research_workspaces w ON w.id = m.workspace_id
+		WHERE w.owner_id = $1 AND r.id <> $4 AND r.expires_at > $5
+	`, ownerID, workspaceID, userID, excludedID, now).Scan(&out.member, &out.pool, &out.wallet)
+	return out, err
+}
+
 func (s *Store) ReserveInflightBalance(ctx context.Context, userID int64, requestID string, amount, _ float64, ttl time.Duration) (bool, float64, error) {
 	var allowed bool
 	var pending float64
 	err := s.mutate(ctx, func(tx *sql.Tx) error {
 		id, err := memberWorkspace(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		ownerID, err := lockOwnerWallet(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -256,14 +304,16 @@ func (s *Store) ReserveInflightBalance(ctx context.Context, userID int64, reques
 		if _, err := tx.ExecContext(ctx, `DELETE FROM research_reservations WHERE user_id = $1 AND expires_at <= $2`, userID, p.now); err != nil {
 			return err
 		}
-		err = tx.QueryRowContext(ctx, `
-			SELECT COALESCE(SUM(amount),0) FROM research_reservations WHERE user_id = $1
-		`, userID).Scan(&pending)
+		holds, err := readReservations(ctx, tx, ownerID, id, userID, "", p.now)
 		if err != nil {
 			return err
 		}
+		pending = holds.member
 		estimate := decimal.NewFromFloat(amount).RoundCeil(8)
-		if estimate.Add(decimal.NewFromFloat(pending)).GreaterThan(decimal.NewFromFloat(allowance.Available())) {
+		if estimate.Add(decimal.NewFromFloat(holds.wallet)).GreaterThan(decimal.NewFromFloat(allowance.Wallet)) {
+			return ErrWallet
+		}
+		if estimate.GreaterThan(allowance.availableAfterReservations(holds)) {
 			return ErrBalance
 		}
 		_, err = tx.ExecContext(ctx, `
@@ -306,32 +356,38 @@ type Settlement struct {
 
 // Settle applies the workspace debit in the existing idempotent billing transaction.
 // A request's final cost may exceed its estimate. The site absorbs any unfunded remainder.
-func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (bool, bool, error) {
+func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, bool, error) {
 	id, err := memberWorkspace(ctx, tx, charge.UserID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, false, nil
+		return 0, false, ErrInactive
 	}
 	if err != nil {
-		return true, false, err
+		return 0, false, err
+	}
+	ownerID, err := lockOwnerWallet(ctx, tx, id)
+	if err != nil {
+		return 0, false, err
 	}
 	p := currentPeriods()
 	if err := refreshGrants(ctx, tx, id, p); err != nil {
-		return true, false, err
+		return 0, false, err
 	}
 	_, allowance, err := scanAllowance(tx.QueryRowContext(ctx, allowanceQuery, id, charge.UserID, p.monthAt, p.weekAt, p.month, p.day))
 	if err != nil {
-		return true, false, err
+		return 0, false, err
 	}
-	var reserved float64
-	err = tx.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(amount),0) FROM research_reservations WHERE user_id = $1 AND id <> $2 AND expires_at > $3
-	`, charge.UserID, charge.ReservationID, p.now).Scan(&reserved)
+	holds, err := readReservations(ctx, tx, ownerID, id, charge.UserID, charge.ReservationID, p.now)
 	if err != nil {
-		return true, false, err
+		return 0, false, err
 	}
 	quoted := decimal.NewFromFloat(charge.Amount)
-	capacity := decimal.NewFromFloat(allowance.Available()).Sub(decimal.NewFromFloat(reserved))
-	debit := decimal.Min(quoted, decimal.Max(decimal.Zero, capacity))
+	debit := decimal.Min(quoted, allowance.availableAfterReservations(holds))
+	if debit.IsPositive() {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2`,
+			debit, ownerID); err != nil {
+			return 0, false, err
+		}
+	}
 	base := decimal.Min(debit, decimal.NewFromFloat(allowance.Base))
 	project := debit.Sub(base)
 	if project.IsPositive() {
@@ -348,7 +404,7 @@ func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (bool, bool, err
 			FROM ranked r WHERE a.id = r.id AND r.earlier < $4::numeric
 		`, charge.UserID, p.month, p.day, project)
 		if err != nil {
-			return true, false, err
+			return 0, false, err
 		}
 	}
 	_, err = tx.ExecContext(ctx, `
@@ -358,7 +414,19 @@ func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (bool, bool, err
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 	`, id, charge.UserID, charge.APIKeyID, charge.Model, charge.RequestID, base, project, quoted, p.now,
 		charge.InputTokens, charge.OutputTokens, charge.CacheCreationTokens, charge.CacheReadTokens, charge.ImageCount)
-	return true, debit.Equal(quoted), err
+	if err != nil {
+		return 0, false, err
+	}
+	if charge.ReservationID != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM research_reservations WHERE user_id = $1 AND id = $2`,
+			charge.UserID, charge.ReservationID); err != nil {
+			return 0, false, err
+		}
+	}
+	if !debit.IsPositive() {
+		ownerID = 0
+	}
+	return ownerID, debit.Equal(quoted), nil
 }
 
 var ErrUnpriced = infraerrors.BadRequest("WORKSPACE_UNPRICED", "暂时无法预估该请求的额度")
