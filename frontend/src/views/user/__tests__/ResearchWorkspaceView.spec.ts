@@ -2,18 +2,25 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ResearchWorkspaceView from '../ResearchWorkspaceView.vue'
 
-const { list, overview, keys, revokeKey } = vi.hoisted(() => ({
+const { list, overview, keys, revokeKey, adminList, adminOverview, adminDeleteMember, auth } = vi.hoisted(() => ({
   list: vi.fn(),
   overview: vi.fn(),
   keys: vi.fn(),
-  revokeKey: vi.fn()
+  revokeKey: vi.fn(),
+  adminList: vi.fn(),
+  adminOverview: vi.fn(),
+  adminDeleteMember: vi.fn(),
+  auth: { isAdmin: false, user: { id: 1 } }
 }))
 
 vi.mock('@/api/researchWorkspaces', () => ({
-  researchWorkspaces: { list, overview, keys, revokeKey }
+  researchWorkspaces: {
+    list, overview, keys, revokeKey,
+    admin: { list: adminList, overview: adminOverview, deleteMember: adminDeleteMember }
+  }
 }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: false }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({
   default: { template: '<div><slot /></div>' }
 }))
@@ -62,6 +69,53 @@ describe('ResearchWorkspaceView', () => {
     } finally {
       wrapper.unmount()
       confirm.mockRestore()
+    }
+  })
+
+  it('lets a site administrator delete a member of a workspace owned by another user', async () => {
+    auth.isAdmin = true
+    const space = { id: 4, name: 'Workspace', owner_id: 2, owner_email: 'owner@example.com', monthly_budget: 100, project_budget: 0 }
+    const member = { id: 9, name: 'Member', active: false, available: 0, week_used: 0, month_used: 0 }
+    const data = { ...space, month: '2030-01', members: [member], grants: [], groups: [] }
+    adminList.mockResolvedValue([space])
+    adminOverview.mockResolvedValueOnce(data).mockResolvedValueOnce({ ...data, members: [] })
+    adminDeleteMember.mockRejectedValueOnce(new Error('Could not delete this member')).mockResolvedValueOnce(undefined)
+    const wrapper = mount(ResearchWorkspaceView, { global: { stubs: { teleport: true } } })
+    const button = (label: string) => {
+      const match = wrapper.findAll('button').find(item => item.text() === label)
+      if (!match) throw new Error('Missing button ' + label)
+      return match
+    }
+
+    try {
+      await flushPromises()
+      const actions = wrapper.findAll('button').map(item => item.text())
+      expect(actions).not.toContain('researchWorkspace.manage')
+      expect(actions).not.toContain('researchWorkspace.grant')
+      expect(actions).not.toContain('researchWorkspace.addMember')
+
+      await button('researchWorkspace.deleteMember').trigger('click')
+      expect(wrapper.get('[role="dialog"]').text()).toContain('researchWorkspace.deleteMemberConfirm')
+      await button('common.cancel').trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(wrapper.get('tbody').text()).toContain(member.name)
+      expect(adminDeleteMember).not.toHaveBeenCalled()
+
+      await button('researchWorkspace.deleteMember').trigger('click')
+      await button('common.delete').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toBe('Could not delete this member')
+      expect(wrapper.get('tbody').text()).toContain(member.name)
+
+      await button('common.delete').trigger('click')
+      await flushPromises()
+      expect(adminDeleteMember).toHaveBeenCalledTimes(2)
+      expect(adminDeleteMember).toHaveBeenLastCalledWith(space.id, member.id)
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('researchWorkspace.noMembers')
+    } finally {
+      wrapper.unmount()
+      auth.isAdmin = false
     }
   })
 })

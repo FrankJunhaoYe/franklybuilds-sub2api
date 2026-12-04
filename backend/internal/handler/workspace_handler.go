@@ -28,7 +28,7 @@ func (h *WorkspaceHandler) Register(group *gin.RouterGroup) {
 	group.POST("/:workspaceID/members", h.saveMember)
 	group.PUT("/:workspaceID/members/:memberID", h.saveMember)
 	group.PUT("/:workspaceID/members/:memberID/status", h.setStatus)
-	group.DELETE("/:workspaceID/members/:memberID", h.deleteMember)
+	group.DELETE("/:workspaceID/members/:memberID", h.deleteMember(false))
 	group.POST("/:workspaceID/members/:memberID/invite", h.inviteWorkspaceMember)
 	group.GET("/:workspaceID/members/:memberID/keys", h.listKeys)
 	group.POST("/:workspaceID/members/:memberID/keys", h.issueKey)
@@ -46,6 +46,7 @@ func (h *WorkspaceHandler) RegisterAdmin(group *gin.RouterGroup) {
 	group.GET("/:workspaceID", h.overview(true))
 	group.GET("/:workspaceID/usage", h.usage(true))
 	group.DELETE("/:workspaceID", h.deleteWorkspace)
+	group.DELETE("/:workspaceID/members/:memberID", h.deleteMember(true))
 }
 
 func (h *WorkspaceHandler) requireAdmin(c *gin.Context) {
@@ -219,13 +220,21 @@ func (h *WorkspaceHandler) listKeys(c *gin.Context) {
 	}
 }
 
-func (h *WorkspaceHandler) deleteMember(c *gin.Context) {
-	id := workspaceParam(c, "workspaceID")
-	if id == 0 {
-		return
-	}
-	if member := workspaceParam(c, "memberID"); member != 0 {
-		err := h.store.DeleteMember(c.Request.Context(), workspaceOwner(c), id, member)
+func (h *WorkspaceHandler) deleteMember(admin bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := workspaceParam(c, "workspaceID")
+		if id == 0 {
+			return
+		}
+		member := workspaceParam(c, "memberID")
+		if member == 0 {
+			return
+		}
+		ownerID, err := h.readOwner(c, id, admin)
+		if response.ErrorFrom(c, err) {
+			return
+		}
+		err = h.store.DeleteMember(c.Request.Context(), ownerID, id, member)
 		if err == nil {
 			h.keys.InvalidateAuthCacheByUserID(c.Request.Context(), member)
 		}
