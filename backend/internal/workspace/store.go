@@ -293,6 +293,9 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE research_members SET active = FALSE WHERE workspace_id = $1`, id); err != nil {
 			return err
 		}
+		if err := softDeleteMemberAccounts(ctx, tx, id, 0); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE research_member_credentials c SET invite_digest = NULL, invite_expires_at = NULL
 			FROM research_members m WHERE c.user_id = m.user_id AND m.workspace_id = $1

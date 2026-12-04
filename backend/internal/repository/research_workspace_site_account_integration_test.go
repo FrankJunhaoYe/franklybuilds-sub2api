@@ -15,6 +15,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/workspace"
@@ -153,7 +154,7 @@ func TestResearchMemberSiteAccountAndConcurrency(t *testing.T) {
 		owner.ID: 2, legacy.ID: 50, createdID: 50, customID: 7, pausedID: 50,
 		disabledID: 50, deletedID: 2, deletedSpaceMemberID: 2,
 	} {
-		user, err := users.GetByID(ctx, id)
+		user, err := users.GetByIDIncludeDeleted(ctx, id)
 		require.NoError(t, err)
 		require.Equal(t, want, user.Concurrency, "user %d", id)
 	}
@@ -164,6 +165,33 @@ func TestResearchMemberSiteAccountAndConcurrency(t *testing.T) {
 	`, key.Key).Scan(&invalidations))
 	require.Equal(t, 1, invalidations)
 
+	// Simulate accounts left visible by releases before removal archived the user.
+	_, err = db.ExecContext(ctx, `UPDATE users SET deleted_at = NULL, status = 'active', password_hash = 'legacy-hash' WHERE id IN ($1, $2)`, deletedID, deletedSpaceMemberID)
+	require.NoError(t, err)
+	removalMigration, err := migrations.FS.ReadFile("335_research_removed_member_accounts.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = db.ExecContext(ctx, string(removalMigration))
+		require.NoError(t, err)
+	}
+	visible, _, err := users.List(ctx, pagination.PaginationParams{Page: 1, PageSize: 100})
+	require.NoError(t, err)
+	visibleIDs := make([]int64, 0, len(visible))
+	for _, item := range visible {
+		visibleIDs = append(visibleIDs, item.ID)
+	}
+	require.NotContains(t, visibleIDs, deletedID)
+	require.NotContains(t, visibleIDs, deletedSpaceMemberID)
+	for _, id := range []int64{owner.ID, legacy.ID, createdID, customID, pausedID, disabledID} {
+		require.Contains(t, visibleIDs, id)
+	}
+	for _, id := range []int64{deletedID, deletedSpaceMemberID} {
+		archived, err := users.GetByIDIncludeDeleted(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, service.StatusDisabled, archived.Status)
+		require.NotEqual(t, "legacy-hash", archived.PasswordHash)
+	}
+
 	require.NoError(t, store.DeleteMember(ctx, owner.ID, space.ID, legacy.ID))
-	checkAccess(legacyToken, http.StatusForbidden)
+	checkAccess(legacyToken, http.StatusUnauthorized)
 }

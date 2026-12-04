@@ -100,6 +100,24 @@ func clearMemberAccess(ctx context.Context, tx *sql.Tx, userID int64) error {
 	return err
 }
 
+// A zero user ID retires every member account in the workspace.
+func softDeleteMemberAccounts(ctx context.Context, tx *sql.Tx, workspaceID, userID int64) error {
+	token, err := randomToken()
+	if err != nil {
+		return err
+	}
+	// Ordinary session versions derive from the email and password hash. The
+	// unusable replacement also invalidates sessions issued before deletion.
+	_, err = tx.ExecContext(ctx, `
+		UPDATE users AS u
+		SET status = 'disabled', deleted_at = NOW(), updated_at = NOW(), password_hash = $3
+		FROM research_members AS m
+		WHERE u.id = m.user_id AND m.workspace_id = $1 AND ($2::bigint = 0 OR m.user_id = $2)
+			AND u.deleted_at IS NULL
+	`, workspaceID, userID, "!"+token)
+	return err
+}
+
 func (s *Store) DeleteMember(ctx context.Context, ownerID, id, userID int64) error {
 	return s.mutate(ctx, func(tx *sql.Tx) error {
 		if _, err := owned(ctx, tx, ownerID, id, true); err != nil {
@@ -113,6 +131,9 @@ func (s *Store) DeleteMember(ctx context.Context, ownerID, id, userID int64) err
 			return err
 		}
 		if err := clearMemberAccess(ctx, tx, userID); err != nil {
+			return err
+		}
+		if err := softDeleteMemberAccounts(ctx, tx, id, userID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `

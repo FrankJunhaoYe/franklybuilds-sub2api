@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/workspace"
@@ -384,6 +385,8 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	rec = request(http.MethodDelete, secondPath, service.RoleAdmin, service.AuditAuthMethodJWT)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, http.StatusNotFound, request(http.MethodGet, secondPath, service.RoleAdmin, service.AuditAuthMethodJWT).Code)
+	_, err = userRepo.GetByID(ctx, secondMember)
+	require.ErrorIs(t, err, service.ErrUserNotFound)
 	require.ErrorIs(t, store.Delete(ctx, secondSpace.ID), workspace.ErrNotFound)
 	list, err = store.ListAll(ctx)
 	require.NoError(t, err)
@@ -438,6 +441,17 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	rec = request(http.MethodDelete, memberDeletePath, service.RoleAdmin, service.AuditAuthMethodJWT)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, http.StatusNotFound, request(http.MethodDelete, memberDeletePath, service.RoleAdmin, service.AuditAuthMethodJWT).Code)
+	_, err = userRepo.GetByID(ctx, memberID)
+	require.ErrorIs(t, err, service.ErrUserNotFound)
+	visibleUsers, _, err := userRepo.List(ctx, pagination.PaginationParams{Page: 1, PageSize: 100})
+	require.NoError(t, err)
+	for _, visibleUser := range visibleUsers {
+		require.NotEqual(t, memberID, visibleUser.ID)
+		require.NotEqual(t, secondMember, visibleUser.ID)
+	}
+	archivedUser, err := userRepo.GetByIDIncludeDeleted(ctx, memberID)
+	require.NoError(t, err)
+	require.Equal(t, service.StatusDisabled, archivedUser.Status)
 	_, err = store.MemberWebOverview(ctx, login.AccessToken)
 	require.ErrorIs(t, err, workspace.ErrMemberSession)
 	require.ErrorIs(t, store.SetActive(ctx, owner.ID, space.ID, memberID, true), workspace.ErrNotFound)
