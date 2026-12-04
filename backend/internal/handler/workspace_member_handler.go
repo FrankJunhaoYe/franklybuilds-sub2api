@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/workspace"
 	"github.com/gin-gonic/gin"
 )
@@ -18,6 +20,9 @@ func (h *WorkspaceHandler) RegisterMemberWeb(group *gin.RouterGroup, activateLim
 	group.GET("/usage", h.workspaceMemberUsage)
 	group.GET("/keys", h.listMemberWebKeys)
 	group.POST("/keys", h.issueMemberWebKey)
+	group.GET("/keys/:id", h.getMemberWebKey)
+	group.PUT("/keys/:id", h.updateMemberWebKey)
+	group.DELETE("/keys/:id", h.deleteMemberWebKey)
 	group.POST("/logout", h.logoutWorkspaceMember)
 }
 
@@ -100,15 +105,89 @@ func (h *WorkspaceHandler) logoutWorkspaceMember(c *gin.Context) {
 }
 
 func (h *WorkspaceHandler) listMemberWebKeys(c *gin.Context) {
-	out, err := h.store.ListMemberWebKeys(c.Request.Context(), workspaceMemberBearer(c))
-	workspaceResult(c, out, err)
+	c.Header("Cache-Control", "no-store")
+	groups, keys, err := h.keys.ListWorkspaceMemberKeys(c.Request.Context(), workspaceMemberBearer(c))
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	out := make([]*dto.APIKey, 0, len(keys))
+	for i := range keys {
+		out = append(out, workspaceMemberKeyDTO(c, &keys[i]))
+	}
+	response.Success(c, gin.H{"groups": groups, "keys": out})
 }
 
 func (h *WorkspaceHandler) issueMemberWebKey(c *gin.Context) {
-	var in workspaceKeyInput
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
-	if workspaceInput(c, &in) {
-		out, err := h.store.IssueMemberWebKey(c.Request.Context(), workspaceMemberBearer(c), in.GroupID, in.Name)
-		workspaceResult(c, out, err)
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	var req CreateAPIKeyRequest
+	if !workspaceInput(c, &req) {
+		return
 	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || validateAPIKeyCreateRequest(req) != nil {
+		response.BadRequest(c, "请检查密钥名称、额度和到期设置")
+		return
+	}
+	key, err := h.keys.CreateWorkspaceMemberKey(c.Request.Context(), workspaceMemberBearer(c), req.serviceRequest())
+	workspaceMemberKeyResult(c, key, err)
+}
+
+func (h *WorkspaceHandler) getMemberWebKey(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if id := workspaceParam(c, "id"); id != 0 {
+		key, err := h.keys.GetWorkspaceMemberKey(c.Request.Context(), workspaceMemberBearer(c), id)
+		workspaceMemberKeyResult(c, key, err)
+	}
+}
+
+func (h *WorkspaceHandler) updateMemberWebKey(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	id := workspaceParam(c, "id")
+	if id == 0 {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	var req UpdateAPIKeyRequest
+	if !workspaceInput(c, &req) {
+		return
+	}
+	if req.Name != "" {
+		req.Name = strings.TrimSpace(req.Name)
+		if req.Name == "" {
+			response.BadRequest(c, "请输入密钥名称")
+			return
+		}
+	}
+	if validateAPIKeyUpdateRequest(req) != nil {
+		response.BadRequest(c, "请检查密钥额度设置")
+		return
+	}
+	svcReq, err := req.serviceRequest()
+	if err != nil {
+		response.BadRequest(c, "到期时间格式无效")
+		return
+	}
+	key, err := h.keys.UpdateWorkspaceMemberKey(c.Request.Context(), workspaceMemberBearer(c), id, svcReq)
+	workspaceMemberKeyResult(c, key, err)
+}
+
+func (h *WorkspaceHandler) deleteMemberWebKey(c *gin.Context) {
+	if id := workspaceParam(c, "id"); id != 0 {
+		err := h.keys.DeleteWorkspaceMemberKey(c.Request.Context(), workspaceMemberBearer(c), id)
+		workspaceResult(c, gin.H{"message": "API key deleted successfully"}, err)
+	}
+}
+
+func workspaceMemberKeyResult(c *gin.Context, key *service.APIKey, err error) {
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, workspaceMemberKeyDTO(c, key))
+	}
+}
+
+func workspaceMemberKeyDTO(c *gin.Context, key *service.APIKey) *dto.APIKey {
+	out := dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language"))
+	out.User = nil
+	out.Group = nil
+	return out
 }

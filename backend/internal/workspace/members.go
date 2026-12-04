@@ -60,7 +60,7 @@ func (s *Store) SaveMember(ctx context.Context, ownerID, id, userID int64, in Me
 			SELECT id,
 				CASE WHEN EXISTS (SELECT 1 FROM users WHERE email=identity.email AND deleted_at IS NULL)
 					THEN $3 ELSE email END,
-				'!', $2, 'user', 2, TRUE, FALSE
+				'!', $2, 'user', 50, TRUE, FALSE
 			FROM identity RETURNING id
 		`, emailSuffix, in.Name, token+emailSuffix).Scan(&userID)
 		if err != nil {

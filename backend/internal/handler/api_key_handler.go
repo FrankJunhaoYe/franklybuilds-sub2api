@@ -196,6 +196,18 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		return
 	}
 
+	svcReq := req.serviceRequest()
+
+	executeUserIdempotentJSON(c, "user.api_keys.create", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		key, err := h.apiKeyService.Create(ctx, subject.UserID, svcReq)
+		if err != nil {
+			return nil, err
+		}
+		return dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")), nil
+	})
+}
+
+func (req CreateAPIKeyRequest) serviceRequest() service.CreateAPIKeyRequest {
 	svcReq := service.CreateAPIKeyRequest{
 		Name:          req.Name,
 		GroupID:       req.GroupID,
@@ -217,13 +229,7 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		svcReq.RateLimit7d = *req.RateLimit7d
 	}
 
-	executeUserIdempotentJSON(c, "user.api_keys.create", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
-		key, err := h.apiKeyService.Create(ctx, subject.UserID, svcReq)
-		if err != nil {
-			return nil, err
-		}
-		return dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")), nil
-	})
+	return svcReq
 }
 
 // Update handles updating an API key
@@ -251,6 +257,22 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		return
 	}
 
+	svcReq, err := req.serviceRequest()
+	if err != nil {
+		response.BadRequest(c, "Invalid expires_at format: "+err.Error())
+		return
+	}
+
+	key, err := h.apiKeyService.Update(c.Request.Context(), keyID, subject.UserID, svcReq)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")))
+}
+
+func (req UpdateAPIKeyRequest) serviceRequest() (service.UpdateAPIKeyRequest, error) {
 	svcReq := service.UpdateAPIKeyRequest{
 		IPWhitelist:         req.IPWhitelist,
 		IPBlacklist:         req.IPBlacklist,
@@ -277,20 +299,13 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		} else {
 			t, err := time.Parse(time.RFC3339, *req.ExpiresAt)
 			if err != nil {
-				response.BadRequest(c, "Invalid expires_at format: "+err.Error())
-				return
+				return service.UpdateAPIKeyRequest{}, err
 			}
 			svcReq.ExpiresAt = &t
 		}
 	}
 
-	key, err := h.apiKeyService.Update(c.Request.Context(), keyID, subject.UserID, svcReq)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	response.Success(c, dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")))
+	return svcReq, nil
 }
 
 // Delete handles deleting an API key

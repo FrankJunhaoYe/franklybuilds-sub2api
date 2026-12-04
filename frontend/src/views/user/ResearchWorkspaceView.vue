@@ -260,8 +260,10 @@
         <ul v-else class="divide-y divide-gray-100 dark:divide-dark-700">
           <li v-for="key in keys" :key="key.id" class="flex items-center justify-between gap-2 py-2 text-sm">
             <span>{{ key.name }} <small class="text-gray-500 dark:text-dark-400">{{ overview?.groups.find(group => group.id === key.group_id)?.name }}</small></span>
-            <button v-if="key.status === 'active'" type="button" class="workspace-link" :disabled="busy" @click="revoke(key)">{{ tr('revoke') }}</button>
-            <span v-else>{{ tr('revoked') }}</span>
+            <div class="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+              <span>{{ key.status === 'disabled' ? tr('revoked') : t('keys.status.' + key.status) }}</span>
+              <button v-if="key.status !== 'disabled'" type="button" class="workspace-link" :disabled="busy" @click="revoke(key)">{{ tr('revoke') }}</button>
+            </div>
           </li>
         </ul>
         <form v-if="selectedMember.active" class="space-y-3" @submit.prevent="issue">

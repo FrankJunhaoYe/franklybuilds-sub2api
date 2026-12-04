@@ -86,42 +86,7 @@
       </section>
 
       <p v-if="error" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ error }}</p>
-      <section class="card space-y-3 p-4" :aria-label="tr('keys')">
-        <h2 class="font-semibold">{{ tr('keys') }}</h2>
-        <div v-if="!keyData && busy" class="text-sm" role="status">{{ t('common.loading') }}</div>
-        <template v-if="keyData">
-          <p v-if="!keyData.keys.length" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noKeys') }}</p>
-          <ul v-else class="divide-y divide-gray-100 dark:divide-dark-700">
-            <li v-for="key in keyData.keys" :key="key.id" class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-              <span class="break-all">{{ key.name }} <small class="text-gray-500 dark:text-dark-400">{{ groupNames.get(key.group_id) }}</small></span>
-              <span v-if="key.status !== 'active'">{{ tr('revoked') }}</span>
-            </li>
-          </ul>
-          <form v-if="keyData.groups.length" class="flex flex-wrap items-end gap-3" @submit.prevent="issueKey">
-            <label class="min-w-0 flex-1 basis-48">
-              <span class="input-label">{{ tr('keyName') }}</span>
-              <input v-model.trim="keyName" class="input" maxlength="100" required :disabled="busy" />
-            </label>
-            <label class="min-w-0 flex-1 basis-48">
-              <span class="input-label">{{ tr('groups') }}</span>
-              <select v-model.number="keyGroup" class="input" required :disabled="busy">
-                <option disabled value="">{{ tr('keyGroup') }}</option>
-                <option v-for="group in keyData.groups" :key="group.id" :value="group.id">{{ group.name }}</option>
-              </select>
-            </label>
-            <button type="submit" class="btn btn-primary" :disabled="busy">{{ tr('issueKey') }}</button>
-          </form>
-          <p v-else class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noGroups') }}</p>
-        </template>
-        <div v-if="issuedKey" class="rounded-lg bg-primary-50 p-3 dark:bg-primary-900/20">
-          <p class="mb-2 text-sm">{{ tr('keyCreated') }}</p>
-          <div class="flex items-center gap-2">
-            <input class="input min-w-0 font-mono" :value="issuedKey" readonly :aria-label="tr('keys')" />
-            <button type="button" class="btn btn-secondary shrink-0" @click="copyKey">{{ tr('copy') }}</button>
-          </div>
-        </div>
-        <p v-if="keyError" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ keyError }}</p>
-      </section>
+      <ResearchMemberKeys :key="token" :session="token" @session-expired="onKeySessionExpired" />
       <section class="card overflow-hidden" :aria-label="tr('usage')">
         <div class="flex flex-wrap items-baseline gap-x-2 px-4 py-3">
           <h2 class="font-semibold">{{ tr('usage') }}</h2>
@@ -142,6 +107,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AuthLayout from '@/components/layout/AuthLayout.vue'
 import LoginAgreementPrompt from '@/components/auth/LoginAgreementPrompt.vue'
+import ResearchMemberKeys from '@/components/user/ResearchMemberKeys.vue'
 import ResearchUsageTable from '@/components/user/ResearchUsageTable.vue'
 import { useAppStore } from '@/stores/app'
 import { sanitizeUrl } from '@/utils/url'
@@ -166,12 +132,6 @@ const profile = ref<MemberProfile>()
 const rows = ref<ResearchCharge[]>([])
 const hasMore = ref(false)
 const usageLoading = ref(false)
-const keyData = ref<Awaited<ReturnType<typeof api.keys>>>()
-const keyName = ref('')
-const keyGroup = ref<number | ''>('')
-const issuedKey = ref('')
-const keyError = ref('')
-const groupNames = computed(() => new Map(keyData.value?.groups.map(group => [group.id, group.name])))
 const agreementAccepted = ref(false)
 const agreementVisible = ref(false)
 
@@ -203,11 +163,6 @@ function forgetSession() {
   profile.value = undefined
   rows.value = []
   hasMore.value = false
-  keyData.value = undefined
-  keyName.value = ''
-  keyGroup.value = ''
-  issuedKey.value = ''
-  keyError.value = ''
   setResearchMemberToken('')
 }
 
@@ -256,66 +211,20 @@ async function loadUsage(append = false) {
   }
 }
 
-async function loadKeys(session: string) {
-  try {
-    const result = await api.keys(session)
-    if (token.value !== session) return
-    keyData.value = result
-    if (!result.groups.some(group => group.id === keyGroup.value)) keyGroup.value = ''
-  } catch (cause) {
-    if (token.value !== session) return
-    if (cause instanceof ResearchMemberError && (cause.status === 401 || cause.status === 403)) {
-      showRequestError(cause)
-    } else {
-      keyError.value = tr('keyLoadFailed')
-    }
-  }
-}
-
-async function issueKey() {
-  if (busy.value || !keyData.value || !keyGroup.value || !keyName.value) return
-  const session = token.value
-  busy.value = true
-  keyError.value = ''
-  try {
-    const { key, ...metadata } = await api.issueKey(session, keyName.value, keyGroup.value)
-    if (token.value !== session || !keyData.value) return
-    issuedKey.value = key ?? ''
-    keyData.value.keys.unshift(metadata)
-    keyName.value = ''
-  } catch (cause) {
-    if (token.value !== session) return
-    if (cause instanceof ResearchMemberError && cause.reason === 'WORKSPACE_GROUP') {
-      await loadKeys(session)
-      if (token.value === session) keyError.value = tr('keyGroupUnavailable')
-    } else if (cause instanceof ResearchMemberError && (cause.status === 401 || cause.status === 403)) {
-      showRequestError(cause)
-    } else {
-      keyError.value = tr('keyIssueFailed')
-    }
-  } finally {
-    busy.value = false
-  }
-}
-
-async function copyKey() {
-  try {
-    await navigator.clipboard.writeText(issuedKey.value)
-    app.showSuccess(tr('copied'))
-  } catch {
-    keyError.value = tr('copyFailed')
-  }
+function onKeySessionExpired(session: string) {
+  if (session !== token.value) return
+  forgetSession()
+  error.value = tr('memberSessionExpired')
 }
 
 async function refresh() {
   if (busy.value) return
   busy.value = true
   error.value = ''
-  keyError.value = ''
   try {
     profile.value = await api.profile(token.value)
     code.value = profile.value.login_code
-    await Promise.all([loadUsage(), loadKeys(token.value)])
+    await loadUsage()
   } catch (cause) {
     showRequestError(cause)
   } finally {

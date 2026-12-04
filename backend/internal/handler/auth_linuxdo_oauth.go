@@ -1216,6 +1216,9 @@ func (h *AuthHandler) resolveOAuthBindTargetUserID(c *gin.Context) (*int64, erro
 	if user == nil || !user.IsActive() || claims.TokenVersion != user.TokenVersion {
 		return nil, service.ErrInvalidToken
 	}
+	if err := h.authService.RequireSiteAccount(c.Request.Context(), user); err != nil {
+		return nil, err
+	}
 	return &user.ID, nil
 }
 

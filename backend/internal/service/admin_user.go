@@ -223,6 +223,15 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if err != nil {
 		return nil, err
 	}
+	if (input.Email != "" && input.Email != user.Email) || input.Password != "" || (input.Role != "" && input.Role != user.Role) {
+		member, err := isWorkspaceMemberAccount(ctx, s.userRepo, user)
+		if err != nil {
+			return nil, err
+		}
+		if member {
+			return nil, infraerrors.Forbidden("WORKSPACE_MEMBER_MANAGED_IDENTITY", "课题组成员的登录身份由课题组管理。请在课题组管理中发放登录邀请。")
+		}
+	}
 
 	// Protect admin users: cannot disable admin accounts
 	if user.Role == "admin" && input.Status == "disabled" {

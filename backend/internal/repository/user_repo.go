@@ -237,6 +237,27 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*service
 	return out, nil
 }
 
+func (r *userRepository) HasWorkspaceMembership(ctx context.Context, userID int64) (bool, error) {
+	// Membership still identifies a managed child account after suspension or deletion.
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx,
+		"SELECT EXISTS (SELECT 1 FROM research_members WHERE user_id = $1)", userID)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+		return false, sql.ErrNoRows
+	}
+	var member bool
+	if err := rows.Scan(&member); err != nil {
+		return false, err
+	}
+	return member, rows.Err()
+}
+
 func (r *userRepository) Update(ctx context.Context, userIn *service.User, fields service.UserUpdateFields) error {
 	if userIn == nil {
 		return nil

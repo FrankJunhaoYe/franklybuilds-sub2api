@@ -403,6 +403,13 @@ func (s *MCPOAuthService) validateAuthorization(ctx context.Context, userID int6
 	if err != nil {
 		return nil, nil, err
 	}
+	member, err := isWorkspaceMemberAccount(ctx, s.users, user)
+	if err != nil {
+		return nil, nil, err
+	}
+	if member {
+		return nil, nil, mcpOAuthError("access_denied", ErrWorkspaceMemberSiteAccount.Message)
+	}
 	return client, user, nil
 }
 
@@ -601,6 +608,13 @@ func (s *MCPOAuthService) validateGrant(ctx context.Context, grant *MCPOAuthGran
 		return nil, err
 	}
 	if mcpGrantInvalidated(grant, user) {
+		return nil, ErrMCPOAuthInvalidToken
+	}
+	member, err := isWorkspaceMemberAccount(ctx, s.users, user)
+	if err != nil {
+		return nil, err
+	}
+	if member {
 		return nil, ErrMCPOAuthInvalidToken
 	}
 	return user, nil
