@@ -127,7 +127,8 @@ export const researchWorkspaces = {
     overview: (workspace: number) => apiClient.get<ResearchOverview>(adminPath(workspace)).then(({ data }) => data),
     usage: (workspace: number, params: UsageFilters) =>
       apiClient.get<ResearchCharge[]>(adminPath(workspace) + '/usage', { params }).then(({ data }) => data),
-    remove: (workspace: number) => apiClient.delete(adminPath(workspace))
+    remove: (workspace: number) => apiClient.delete(adminPath(workspace)),
+    deleteMember: (workspace: number, member: number) => apiClient.delete(`${adminPath(workspace)}/members/${member}`)
   },
   groups: () => apiClient.get<ResearchGroup[]>(adminRoot + '/groups').then(({ data }) => data),
   create: (input: ResearchCreateInput) => apiClient.post<ResearchWorkspace>(adminRoot, input).then(({ data }) => data),

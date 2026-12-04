@@ -334,7 +334,15 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 		c.Set(string(middleware.ContextKeyUserRole), c.GetHeader("Test-Role"))
 		c.Set("auth_method", c.GetHeader("Test-Auth"))
 	})
-	handler.NewWorkspaceHandler(store, nil).RegisterAdmin(admin)
+	handler.NewWorkspaceHandler(store, keyService).RegisterAdmin(admin)
+	ownerRoutes := router.Group("/research-workspaces", func(c *gin.Context) {
+		userID := other.ID
+		if c.GetHeader("Test-Owner") == "true" {
+			userID = owner.ID
+		}
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: userID})
+	})
+	handler.NewWorkspaceHandler(store, keyService).Register(ownerRoutes)
 	request := func(method, path, role, authMethod string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(ctx, method, path, nil)
 		req.Header.Set("Test-Role", role)
@@ -347,6 +355,11 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, request(http.MethodGet, adminPath, service.RoleUser, service.AuditAuthMethodJWT).Code)
 	require.Equal(t, http.StatusForbidden, request(http.MethodDelete, secondPath, service.RoleUser, service.AuditAuthMethodJWT).Code)
 	require.Equal(t, http.StatusForbidden, request(http.MethodDelete, secondPath, service.RoleAdmin, service.AuditAuthMethodAdminAPIKey).Code)
+	memberDeletePath := fmt.Sprintf("%s/%d/members/%d", adminPath, space.ID, memberID)
+	require.Equal(t, http.StatusForbidden, request(http.MethodDelete, memberDeletePath, service.RoleUser, service.AuditAuthMethodJWT).Code)
+	require.Equal(t, http.StatusForbidden, request(http.MethodDelete, memberDeletePath, service.RoleAdmin, service.AuditAuthMethodAdminAPIKey).Code)
+	require.Equal(t, http.StatusNotFound, request(http.MethodDelete, fmt.Sprintf("%s/members/%d", secondPath, memberID), service.RoleAdmin, service.AuditAuthMethodJWT).Code)
+	require.Equal(t, http.StatusNotFound, request(http.MethodDelete, fmt.Sprintf("/research-workspaces/%d/members/%d", space.ID, memberID), service.RoleUser, service.AuditAuthMethodJWT).Code)
 	rec := request(http.MethodGet, adminPath, service.RoleAdmin, service.AuditAuthMethodJWT)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), secondSpace.Name)
@@ -422,7 +435,11 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 		UserID: memberID, Amount: 1, Schedule: "monthly",
 	}))
 	require.ErrorIs(t, store.DeleteMember(ctx, other.ID, space.ID, memberID), workspace.ErrNotFound)
-	require.NoError(t, store.DeleteMember(ctx, owner.ID, space.ID, memberID))
+	rec = request(http.MethodDelete, memberDeletePath, service.RoleAdmin, service.AuditAuthMethodJWT)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusNotFound, request(http.MethodDelete, memberDeletePath, service.RoleAdmin, service.AuditAuthMethodJWT).Code)
+	_, err = store.MemberWebOverview(ctx, login.AccessToken)
+	require.ErrorIs(t, err, workspace.ErrMemberSession)
 	require.ErrorIs(t, store.SetActive(ctx, owner.ID, space.ID, memberID, true), workspace.ErrNotFound)
 	_, err = keyService.CreateWorkspaceMemberKey(ctx, login.AccessToken, service.CreateAPIKeyRequest{Name: "after deletion", GroupID: &group.ID})
 	require.ErrorIs(t, err, workspace.ErrMemberSession)
@@ -438,6 +455,11 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, history, 1)
 	require.Equal(t, 3.0, history[0].Amount)
-	_, err = store.SaveMember(ctx, owner.ID, space.ID, 0, workspace.MemberInput{Name: "Member", BaseLimit: 5})
+	replacementMember, err := store.SaveMember(ctx, owner.ID, space.ID, 0, workspace.MemberInput{Name: "Member", BaseLimit: 5})
 	require.NoError(t, err)
+	ownerDelete := httptest.NewRequestWithContext(ctx, http.MethodDelete, fmt.Sprintf("/research-workspaces/%d/members/%d", space.ID, replacementMember), nil)
+	ownerDelete.Header.Set("Test-Owner", "true")
+	ownerDeleteResponse := httptest.NewRecorder()
+	router.ServeHTTP(ownerDeleteResponse, ownerDelete)
+	require.Equal(t, http.StatusOK, ownerDeleteResponse.Code)
 }

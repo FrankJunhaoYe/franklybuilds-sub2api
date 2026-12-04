@@ -103,10 +103,11 @@
                       </span>
                     </td>
                     <td class="font-semibold tabular-nums">{{ money(member.available) }}</td>
-                    <td><div class="flex items-center gap-3">
+                    <td><div class="flex flex-wrap items-center gap-3">
                       <button v-if="canManage && member.active" type="button" class="workspace-link" @click="openGrant(member)">{{ tr('grant') }}</button>
                       <button v-if="canManage" type="button" class="workspace-link" @click="openManage(member)">{{ tr('manage') }}</button>
                       <button type="button" class="workspace-link" @click="showMemberUsage(member)">{{ tr('detail') }}</button>
+                      <button v-if="selectedAdminWorkspace && !canManage" type="button" class="workspace-link !text-red-600 dark:!text-red-400" :disabled="busy" @click="confirmDeleteMember(member)">{{ tr('deleteMember') }}</button>
                     </div></td>
                   </tr>
                 </tbody>
@@ -238,7 +239,7 @@
         <div class="flex flex-wrap items-center gap-2">
           <button type="button" class="btn btn-secondary btn-sm" @click="openMember(selectedMember)">{{ tr('editMember') }}</button>
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="toggleMember">{{ tr(selectedMember.active ? 'pause' : 'resume') }}</button>
-          <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="confirmDeleteMember">{{ tr('deleteMember') }}</button>
+          <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="confirmDeleteMember(selectedMember)">{{ tr('deleteMember') }}</button>
         </div>
         <section v-if="selectedMember.active" class="space-y-2 border-b border-gray-100 pb-4 dark:border-dark-700">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -459,6 +460,7 @@ async function loadUsage(append = false) {
 
 function closeDialog() {
   if (busy.value) return
+  if (dialog.value === 'deleteMember') selectedMember.value = undefined
   dialog.value = undefined
   dialogError.value = ''
   pendingDelete.value = undefined
@@ -599,7 +601,8 @@ function issueMemberInvite() {
   })
 }
 
-function confirmDeleteMember() {
+function confirmDeleteMember(member: ResearchMember) {
+  selectedMember.value = member
   dialogError.value = ''
   issuedKey.value = ''
   inviteInfo.value = undefined
@@ -611,7 +614,7 @@ function deleteMember() {
   if (!member) return
   const id = workspaceID.value
   return execute(async () => {
-    await api.deleteMember(id, member.id)
+    await readAPI.value.deleteMember(id, member.id)
     dialog.value = undefined
     selectedMember.value = undefined
     if (id === workspaceID.value) {
