@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -134,7 +135,7 @@ var auditBodySensitiveExactKeys = func() map[string]struct{} {
 		// proxy_key 为 protocol|host|port|username|password 拼接，
 		// custom_key 为用户自设的平台 API Key 明文，
 		// session 为 Ollama Cloud 用量的浏览器会话 Cookie 明文。
-		"proxy_key", "custom_key", "session",
+		"proxy_key", "custom_key", "session", "project_invite",
 	}
 	set := make(map[string]struct{}, len(builtin)+len(SensitiveCredentialKeys)+16)
 	for _, k := range builtin {
@@ -256,5 +257,15 @@ func RedactAuditQuery(rawQuery string) string {
 	if rawQuery == "" {
 		return ""
 	}
-	return logredact.RedactText(rawQuery, "api_key", "apikey", "token", "secret", "key")
+	parts := strings.Split(rawQuery, "&")
+	for i, part := range parts {
+		key, _, ok := strings.Cut(part, "=")
+		decoded, err := url.QueryUnescape(key)
+		if ok && err == nil && auditNormalizeBodyKey(decoded) == "projectinvite" {
+			parts[i] = key + "=***"
+			continue
+		}
+		parts[i] = logredact.RedactText(part, "api_key", "apikey", "token", "secret", "key", "project_invite")
+	}
+	return strings.Join(parts, "&")
 }

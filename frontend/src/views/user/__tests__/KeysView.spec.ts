@@ -78,6 +78,12 @@ vi.mock('@/api', () => ({
   },
 }))
 
+vi.mock('@/api/researchWorkspaces', () => ({
+  researchWorkspaces: { me: vi.fn().mockResolvedValue({ workspace: null, invites: [] }) }
+}))
+
+vi.mock('vue-router', () => ({ useRouter: () => ({}), useRoute: () => ({ query: {} }) }))
+
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError,

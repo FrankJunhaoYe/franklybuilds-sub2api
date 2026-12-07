@@ -16,6 +16,7 @@
             <option v-for="workspace in workspaces" :key="workspace.id" :value="workspace.id">{{ workspaceLabel(workspace) }}</option>
           </select>
           <button v-if="authStore.isAdmin" type="button" class="btn btn-secondary" :disabled="loading || busy" @click="openCreate">{{ tr('create') }}</button>
+          <button v-if="selectedAdminWorkspace && overview" type="button" class="btn btn-secondary" :disabled="loading || busy" @click="openRates">{{ tr('projectRates') }}</button>
           <button v-if="selectedAdminWorkspace" type="button" class="btn btn-danger" :disabled="loading || busy" @click="openDelete(selectedAdminWorkspace)">{{ tr('deleteWorkspace') }}</button>
           <button v-if="overview" type="button" class="btn btn-secondary" :disabled="refreshingUsage" @click="refreshUsage">{{ tr('refreshUsage') }}</button>
           <button v-if="overview && canManage" type="button" class="btn btn-primary" :disabled="!activeMembers.length" @click="openGrant()">{{ tr('grant') }}</button>
@@ -24,7 +25,9 @@
 
       <div v-if="loading" class="card p-6 text-sm" role="status">{{ t('common.loading') }}</div>
       <div v-else-if="loadError" class="card p-6 text-sm text-red-600 dark:text-red-400" role="alert">{{ loadError }}</div>
-      <div v-else-if="!selectedWorkspace" class="card p-6 text-sm text-gray-500 dark:text-dark-400">{{ tr(authStore.isAdmin ? 'noAdminWorkspaces' : 'noWorkspace') }}</div>
+      <div v-else-if="!selectedWorkspace && !memberContent" class="card p-6 text-sm text-gray-500 dark:text-dark-400">{{ tr(authStore.isAdmin ? 'noAdminWorkspaces' : 'noWorkspace') }}</div>
+
+      <ProjectMembershipPanel @content="memberContent = $event" />
 
       <template v-if="overview">
         <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" :aria-label="tr('title')">
@@ -76,7 +79,7 @@
                   <option value="cost">{{ tr('costOrder') }}</option>
                   <option value="tokens">{{ tr('tokenOrder') }}</option>
                 </select>
-                <button v-if="canManage" type="button" class="btn btn-secondary btn-sm" @click="openMember()">{{ tr('addMember') }}</button>
+                <button v-if="canManage" type="button" class="btn btn-secondary btn-sm" @click="openInvitations">{{ tr('inviteMember') }}</button>
               </div>
             </div>
             <div v-if="!overview.members.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noMembers') }}</div>
@@ -169,7 +172,7 @@
 
     <BaseDialog :show="dialog === 'deleteMember'" :title="tr('deleteMember')" width="narrow" @close="closeDialog">
       <p class="text-sm text-gray-600 dark:text-dark-300">
-        {{ t('researchWorkspace.deleteMemberConfirm', { name: selectedMember?.name }) }}
+        {{ t('researchWorkspace.' + (selectedMember?.legacy_managed === false ? 'removeOrdinaryMemberConfirm' : 'deleteMemberConfirm'), { name: selectedMember?.name }) }}
       </p>
       <p v-if="dialogError" class="mt-3 text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
       <template #footer>
@@ -201,9 +204,47 @@
       </form>
     </BaseDialog>
 
-    <BaseDialog :show="dialog === 'member'" :title="tr(selectedMember ? 'editMember' : 'addMember')" @close="closeDialog">
+    <BaseDialog :show="dialog === 'invitations'" :title="tr('inviteMember')" @close="closeDialog">
+      <form class="space-y-3" @submit.prevent="sendInvitation">
+        <label class="block space-y-1"><span>{{ tr('inviteEmail') }}</span>
+          <input v-model.trim="inviteEmail" class="input" type="email" maxlength="255" required autocomplete="off" />
+        </label>
+        <button class="btn btn-primary btn-sm" type="submit" :disabled="busy">{{ tr('sendInvitation') }}</button>
+      </form>
+      <section class="mt-4 space-y-2 border-t border-gray-100 pt-3 dark:border-dark-700">
+        <h3 class="font-semibold">{{ tr('pendingInvitations') }}</h3>
+        <p v-if="!ownerInvites.length" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noInvitations') }}</p>
+        <ul v-else class="divide-y divide-gray-100 dark:divide-dark-700">
+          <li v-for="invite in ownerInvites" :key="invite.id" class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+            <div>
+              <p>{{ invite.email }}</p>
+              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('researchWorkspace.inviteExpiry', { date: dateFormat.format(new Date(invite.expires_at)) }) }}</p>
+            </div>
+            <button type="button" class="workspace-link" :disabled="busy" @click="revokeInvitation(invite.id)">{{ tr('revoke') }}</button>
+          </li>
+        </ul>
+      </section>
+      <p v-if="dialogError" class="mt-3 text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
+    </BaseDialog>
+
+    <BaseDialog :show="dialog === 'rates'" :title="tr('projectRates')" @close="closeDialog">
+      <form class="space-y-4" @submit.prevent="saveRates">
+        <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('projectRatesHint') }}</p>
+        <p v-if="!rateGroups.length && !busy" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noGroups') }}</p>
+        <label v-for="rate in rateGroups" :key="rate.id" class="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span>{{ rate.name }}</span>
+          <input v-model="rate.value" class="input !w-32" type="number" min="0" max="1000000" step="any" :placeholder="rate.defaultRate == null ? tr('defaultMultiplier') : `${rate.defaultRate}×`" :disabled="busy" />
+        </label>
+        <p v-if="dialogError" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-secondary" :disabled="busy" @click="closeDialog">{{ t('common.cancel') }}</button>
+          <button type="submit" class="btn btn-primary" :disabled="busy || !ratesLoaded">{{ t('common.save') }}</button>
+        </div>
+      </form>
+    </BaseDialog>
+
+    <BaseDialog :show="dialog === 'member'" :title="tr('editMember')" @close="closeDialog">
       <form class="space-y-4" @submit.prevent="saveMember">
-        <p v-if="!selectedMember" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noEmail') }}</p>
         <label class="block space-y-1"><span>{{ tr('name') }}</span><input v-model.trim="memberForm.name" class="input" maxlength="60" required /></label>
         <label class="block space-y-1"><span>{{ tr('baseLimit') }}</span><input v-model.number="memberForm.base_limit" class="input" type="number" min="0" step="0.01" required /></label>
         <div class="grid gap-3 sm:grid-cols-2">
@@ -241,7 +282,7 @@
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="toggleMember">{{ tr(selectedMember.active ? 'pause' : 'resume') }}</button>
           <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="confirmDeleteMember(selectedMember)">{{ tr('deleteMember') }}</button>
         </div>
-        <section v-if="selectedMember.active" class="space-y-2 border-b border-gray-100 pb-4 dark:border-dark-700">
+        <section v-if="selectedMember.active && selectedMember.legacy_managed !== false" class="space-y-2 border-b border-gray-100 pb-4 dark:border-dark-700">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="font-semibold">{{ tr('memberWebAccess') }}</h3>
             <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="issueMemberInvite">{{ tr('createInvite') }}</button>
@@ -267,7 +308,7 @@
             </div>
           </li>
         </ul>
-        <form v-if="selectedMember.active" class="space-y-3" @submit.prevent="issue">
+        <form v-if="selectedMember.active && selectedMember.legacy_managed !== false" class="space-y-3" @submit.prevent="issue">
           <label class="block space-y-1"><span>{{ tr('keyName') }}</span><input v-model.trim="keyForm.name" class="input" maxlength="100" required /></label>
           <label class="block space-y-1"><span>{{ tr('groups') }}</span><select v-model.number="keyForm.group_id" class="input" required>
             <option disabled value="">{{ tr('keyGroup') }}</option>
@@ -291,13 +332,14 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import ProjectMembershipPanel from '@/components/user/ProjectMembershipPanel.vue'
 import ResearchUsageTable from '@/components/user/ResearchUsageTable.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import {
   researchWorkspaces as api, type AdminResearchWorkspace, type ResearchCharge, type ResearchCreateInput, type ResearchGrant,
   type ResearchGrantInput, type ResearchGroup, type ResearchKey, type ResearchMember, type ResearchMemberInput, type ResearchMemberInvite,
-  type ResearchOverview, type ResearchSchedule, type ResearchWorkspace
+  type ResearchOverview, type ResearchSchedule, type ResearchWorkspace, type ProjectInvitationDetails
 } from '@/api/researchWorkspaces'
 
 const { t } = useI18n()
@@ -319,7 +361,12 @@ const loading = ref(true)
 const loadError = ref('')
 const busy = ref(false)
 const dialogError = ref('')
-const dialog = ref<'create' | 'member' | 'grant' | 'manage' | 'delete' | 'deleteMember'>()
+const dialog = ref<'create' | 'member' | 'grant' | 'manage' | 'delete' | 'deleteMember' | 'invitations' | 'rates'>()
+const memberContent = ref(false)
+const inviteEmail = ref('')
+const ownerInvites = ref<ProjectInvitationDetails[]>([])
+const rateGroups = ref<{ id: number; name: string; defaultRate?: number; value: number | string }[]>([])
+const ratesLoaded = ref(false)
 const pendingDelete = ref<AdminResearchWorkspace>()
 const selectedMember = ref<ResearchMember>()
 const platformGroups = ref<ResearchGroup[]>([])
@@ -519,21 +566,95 @@ function deleteWorkspace() {
   })
 }
 
-function openMember(member?: ResearchMember) {
+function openInvitations() {
+  const id = workspaceID.value
+  inviteEmail.value = ''
+  ownerInvites.value = []
+  dialog.value = 'invitations'
+  return execute(async () => {
+    ownerInvites.value = await api.listInvitations(id)
+  })
+}
+
+function sendInvitation() {
+  const id = workspaceID.value
+  const email = inviteEmail.value.trim()
+  if (!/^[^@\s]+@qq\.com$/i.test(email)) {
+    dialogError.value = tr('inviteEmailInvalid')
+    return
+  }
+  return execute(async () => {
+    await api.inviteByEmail(id, email)
+    inviteEmail.value = ''
+    app.showSuccess(tr('invitationSent'))
+    ownerInvites.value = await api.listInvitations(id)
+  })
+}
+
+function revokeInvitation(invite: number) {
+  const id = workspaceID.value
+  return execute(async () => {
+    await api.revokeInvitation(id, invite)
+    ownerInvites.value = ownerInvites.value.filter((item) => item.id !== invite)
+  })
+}
+
+function openRates() {
+  const id = workspaceID.value
+  const groups = overview.value?.groups ?? []
+  rateGroups.value = []
+  ratesLoaded.value = false
+  dialog.value = 'rates'
+  return execute(async () => {
+    const rates = await api.admin.rates(id)
+    const byGroup = new Map(rates.map((item) => [item.group_id, item.rate_multiplier]))
+    rateGroups.value = groups.map((group) => ({
+      id: group.id,
+      name: group.name,
+      defaultRate: group.default_rate_multiplier,
+      value: byGroup.get(group.id) ?? ''
+    }))
+    const currentGroupIDs = new Set(groups.map((group) => group.id))
+    for (const rate of rates) {
+      if (!currentGroupIDs.has(rate.group_id)) {
+        rateGroups.value.push({ id: rate.group_id, name: t('researchWorkspace.unavailableGroup', { id: rate.group_id }), value: rate.rate_multiplier })
+      }
+    }
+    ratesLoaded.value = true
+  })
+}
+
+function saveRates() {
+  if (!ratesLoaded.value) return
+  const id = workspaceID.value
+  return execute(async () => {
+    const rates = rateGroups.value.filter((group) => group.value !== '').map((group) => ({
+      group_id: group.id,
+      rate_multiplier: Number(group.value)
+    }))
+    await api.admin.saveRates(id, rates)
+    dialog.value = undefined
+    app.showSuccess(tr('saved'))
+  })
+}
+
+function openMember(member: ResearchMember) {
   dialogError.value = ''
   issuedKey.value = ''
   inviteInfo.value = undefined
   selectedMember.value = member
   Object.assign(memberForm, {
-    name: member?.name ?? '', base_limit: member?.base_limit ?? 0,
-    weekly_limit: member?.weekly_limit ?? 0, monthly_limit: member?.monthly_limit ?? 0
+    name: member.name, base_limit: member.base_limit,
+    weekly_limit: member.weekly_limit, monthly_limit: member.monthly_limit
   })
   dialog.value = 'member'
 }
 
 function saveMember() {
+  const member = selectedMember.value
+  if (!member) return
   return execute(async () => {
-    await api.saveMember(workspaceID.value, selectedMember.value?.id, memberForm)
+    await api.saveMember(workspaceID.value, member.id, memberForm)
     dialog.value = undefined
     await refresh()
     app.showSuccess(tr('saved'))

@@ -181,14 +181,21 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
 		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
-		managed := apiKey.User.IsWorkspaceMember()
+		managed := apiKey.UsesWorkspaceBilling()
 		if managed {
 			readOnly, supported := workspaceGatewayRoute(c.Request.Method, c.FullPath())
 			if !supported {
 				abortWorkspaceKey(c, service.ErrWorkspaceEndpoint)
 				return
 			}
-			if err := apiKeyService.CheckWorkspaceKey(c.Request.Context(), apiKey, readOnly); err != nil {
+			if apiKey.IsProjectKey() {
+				pricingCtx, err := apiKeyService.WithProjectPricing(c.Request.Context(), apiKey)
+				if err != nil {
+					abortWorkspaceKey(c, err)
+					return
+				}
+				c.Request = c.Request.WithContext(pricingCtx)
+			} else if err := apiKeyService.CheckWorkspaceKey(c.Request.Context(), apiKey, readOnly); err != nil {
 				abortWorkspaceKey(c, err)
 				return
 			}
@@ -482,7 +489,7 @@ func validateAPIKeyGroupAllowed(apiKey *service.APIKey) bool {
 		return true
 	}
 	group := apiKey.Group
-	if group.IsSubscriptionType() || apiKey.User.IsWorkspaceMember() {
+	if group.IsSubscriptionType() || apiKey.UsesWorkspaceBilling() {
 		// Workspace middleware checks the key against the owner's live group access.
 		return true
 	}

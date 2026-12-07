@@ -222,7 +222,10 @@
         <template #cell-cost="{ row }">
           <div class="text-sm">
             <div class="flex items-center gap-1.5">
-              <span class="font-medium text-green-600 dark:text-green-400">${{ row.actual_cost?.toFixed(6) || '0.000000' }}</span>
+              <span v-if="!row.project_payment" class="font-medium text-green-600 dark:text-green-400">${{ row.actual_cost?.toFixed(6) || '0.000000' }}</span>
+              <span v-else class="font-medium text-green-600 dark:text-green-400">
+                {{ t('researchWorkspace.personalPaid') }} ${{ row.project_payment.personal_paid.toFixed(8) }}
+              </span>
               <span
                 v-if="row.long_context_billing_applied"
                 data-testid="long-context-billing-marker"
@@ -238,6 +241,12 @@
                 <div class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-gray-100 transition-colors group-hover:bg-blue-100 dark:bg-gray-700 dark:group-hover:bg-blue-900/50">
                   <Icon name="infoCircle" size="xs" class="text-gray-400 group-hover:text-blue-500 dark:text-gray-500 dark:group-hover:text-blue-400" />
                 </div>
+              </div>
+            </div>
+            <div v-if="row.project_payment" class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+              <div>{{ t('researchWorkspace.projectPaid') }} ${{ row.project_payment.project_paid.toFixed(8) }}</div>
+              <div v-if="row.project_payment.unfunded > 0">
+                {{ t('researchWorkspace.platformCovered') }} ${{ row.project_payment.unfunded.toFixed(8) }}
               </div>
             </div>
             <div v-if="showAccountBilling && row.account_rate_multiplier != null" class="mt-0.5 text-[11px] text-orange-500 dark:text-orange-400">
@@ -531,10 +540,24 @@
             <span class="text-gray-400">{{ t('usage.original') }}</span>
             <span class="font-medium text-white">${{ tooltipData?.total_cost?.toFixed(8) || '0.00000000' }}</span>
           </div>
-          <div class="flex items-center justify-between gap-6">
+          <div v-if="!tooltipData?.project_payment" class="flex items-center justify-between gap-6">
             <span class="text-gray-400">{{ t('usage.userBilled') }}</span>
             <span class="font-semibold text-green-400">${{ tooltipData?.actual_cost?.toFixed(8) || '0.00000000' }}</span>
           </div>
+          <template v-else>
+            <div class="flex items-center justify-between gap-6">
+              <span class="text-gray-400">{{ t('researchWorkspace.projectPaid') }}</span>
+              <span class="font-medium text-white">${{ tooltipData.project_payment.project_paid.toFixed(8) }}</span>
+            </div>
+            <div class="flex items-center justify-between gap-6">
+              <span class="text-gray-400">{{ t('researchWorkspace.personalPaid') }}</span>
+              <span class="font-semibold text-green-400">${{ tooltipData.project_payment.personal_paid.toFixed(8) }}</span>
+            </div>
+            <div v-if="tooltipData.project_payment.unfunded > 0" class="flex items-center justify-between gap-6">
+              <span class="text-gray-400">{{ t('researchWorkspace.platformCovered') }}</span>
+              <span class="font-medium text-white">${{ tooltipData.project_payment.unfunded.toFixed(8) }}</span>
+            </div>
+          </template>
           <!-- Account billing (separated from user billing) -->
           <template v-if="showAccountBilling">
             <div class="flex items-center justify-between gap-6 border-t border-gray-700 pt-1.5">

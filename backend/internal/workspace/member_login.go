@@ -16,9 +16,9 @@ import (
 )
 
 var (
-	ErrMemberInvite   = infraerrors.BadRequest("WORKSPACE_MEMBER_INVITE_INVALID", "邀请链接已失效，请联系课题组管理员重新生成")
+	ErrMemberInvite   = infraerrors.BadRequest("WORKSPACE_MEMBER_INVITE_INVALID", "邀请链接已失效，请联系项目组管理员重新生成")
 	ErrMemberLogin    = infraerrors.Unauthorized("WORKSPACE_MEMBER_LOGIN_INVALID", "子账户登录编号或密码不正确")
-	ErrMemberSession  = infraerrors.Unauthorized("WORKSPACE_MEMBER_SESSION_INVALID", "请重新登录课题组子账户")
+	ErrMemberSession  = infraerrors.Unauthorized("WORKSPACE_MEMBER_SESSION_INVALID", "请重新登录项目组旧子账户")
 	ErrMemberPassword = infraerrors.BadRequest("WORKSPACE_MEMBER_PASSWORD_INVALID", "密码至少 8 个字符，最多 72 个 UTF-8 字节")
 )
 
@@ -87,7 +87,7 @@ func (s *Store) InviteMember(ctx context.Context, ownerID, workspaceID, userID i
 		var activeID int64
 		err := tx.QueryRowContext(ctx, `
 			SELECT m.user_id FROM research_members m JOIN users u ON u.id = m.user_id
-			WHERE m.workspace_id = $1 AND m.user_id = $2 AND m.active
+			WHERE m.workspace_id = $1 AND m.user_id = $2 AND m.active AND m.legacy_managed
 				AND u.status = 'active' AND u.deleted_at IS NULL
 			FOR UPDATE OF m
 		`, workspaceID, userID).Scan(&activeID)
@@ -204,14 +204,14 @@ const memberCredentialQuery = `
 	SELECT c.password_hash
 	FROM research_member_credentials c JOIN research_members m ON m.user_id = c.user_id
 	JOIN users u ON u.id = m.user_id
-	WHERE m.user_id = $1 AND m.active AND u.status = 'active' AND u.deleted_at IS NULL
+	WHERE m.user_id = $1 AND m.active AND m.legacy_managed AND u.status = 'active' AND u.deleted_at IS NULL
 `
 
 func lockActiveMember(ctx context.Context, tx *sql.Tx, userID int64) error {
 	var activeID int64
 	return tx.QueryRowContext(ctx, `
 		SELECT m.user_id FROM research_members m JOIN users u ON u.id = m.user_id
-		WHERE m.user_id = $1 AND m.active AND u.status = 'active' AND u.deleted_at IS NULL
+		WHERE m.user_id = $1 AND m.active AND m.legacy_managed AND u.status = 'active' AND u.deleted_at IS NULL
 		FOR UPDATE OF m
 	`, userID).Scan(&activeID)
 }
@@ -260,7 +260,7 @@ func lookupMemberSession(ctx context.Context, q workspaceRowsQueryer, token stri
 		JOIN research_members m ON m.user_id = s.user_id
 		JOIN research_workspaces w ON w.id = m.workspace_id
 		JOIN users u ON u.id = m.user_id
-		WHERE s.session_digest = $1 AND s.expires_at > now() AND m.active AND w.deleted_at IS NULL
+		WHERE s.session_digest = $1 AND s.expires_at > now() AND m.active AND m.legacy_managed AND w.deleted_at IS NULL
 			AND u.status = 'active' AND u.deleted_at IS NULL
 	`
 	if lock {

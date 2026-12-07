@@ -364,7 +364,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		return false, nil
 	}
 
-	managed := p.User.IsWorkspaceMember()
+	managed := p.User.IsWorkspaceMember() || p.APIKey.IsProjectKey()
 	var reservationID string
 	if managed {
 		if reservation := InflightReservationFromContext(ctx); reservation != nil {
@@ -383,10 +383,17 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 	if cmd != nil && managed {
 		cmd.WorkspaceMember = true
+		cmd.ProjectBilling = p.APIKey.IsProjectKey()
+		if cmd.ProjectBilling && reservationID == "" {
+			return false, ErrBillingServiceUnavailable
+		}
 		cmd.WorkspaceReservationID = reservationID
 		if cmd.RequestID == "" || repo == nil {
 			return false, ErrBillingServiceUnavailable
 		}
+	}
+	if r := InflightReservationFromContext(ctx); cmd != nil && r != nil && r.sharedProjectWallet {
+		cmd.SharedWalletReservationID = r.requestID
 	}
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
 		if p.SimpleModeKeyRateLimitOnly {
@@ -430,6 +437,14 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 			invalidator.InvalidateAuthCacheByUserID(billingCtx, ownerID)
 		}
 	}
+	if (result.ProjectPayment != nil && result.NewBalance != nil) || result.SharedWalletDebit != nil {
+		if deps.billingCacheService != nil {
+			_ = deps.billingCacheService.InvalidateUserBalance(billingCtx, p.User.ID)
+		}
+		if invalidator, ok := p.APIKeyService.(interface{ InvalidateAuthCacheByUserID(context.Context, int64) }); ok {
+			invalidator.InvalidateAuthCacheByUserID(billingCtx, p.User.ID)
+		}
+	}
 	finalizePostUsageBilling(billingCtx, p, deps, result)
 	return true, nil
 }
@@ -457,7 +472,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		if p.Cost.ActualCost > 0 && p.User != nil && p.APIKey != nil && p.APIKey.GroupID != nil {
 			deps.billingCacheService.QueueUpdateSubscriptionUsage(p.User.ID, *p.APIKey.GroupID, p.Cost.ActualCost)
 		}
-	} else if p.Cost.ActualCost > 0 && p.User != nil && !p.User.IsWorkspaceMember() {
+	} else if p.Cost.ActualCost > 0 && p.User != nil && !p.User.IsWorkspaceMember() && !p.APIKey.IsProjectKey() && result.SharedWalletDebit == nil {
 		syncBalanceCacheAfterDeduction(ctx, p, deps, result)
 	}
 
@@ -480,7 +495,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		}
 	}
 
-	if deps.balanceNotifyService != nil {
+	if deps.balanceNotifyService != nil && !p.APIKey.IsProjectKey() && result.SharedWalletDebit == nil {
 		deps.balanceNotifyService.submitUsageNotifications(p, deps, result)
 	}
 }
@@ -960,6 +975,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 // recordUsageMultipliers 返回 token / 图片售价倍率（用户专属 > 分组默认 > 系统默认，token 倍率叠加高峰因子）
 // 与计价时刻；pricingAt 为零值时取当前时刻。
 func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *APIKey, user *User, pricingAt time.Time) (float64, float64, time.Time) {
+	if rate, at, ok := ProjectPricingFromContext(ctx); ok {
+		text, image := computePeakAwareMultipliers(apiKey, rate, at)
+		return text, image, at
+	}
 	multiplier := 1.0
 	if s.cfg != nil {
 		multiplier = s.cfg.Default.RateMultiplier

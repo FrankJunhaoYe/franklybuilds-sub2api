@@ -137,6 +137,7 @@ export interface RegisterRequest {
   email: string
   password: string
   verify_code?: string
+  project_invite?: string
   turnstile_token?: string
   tencent_captcha_ticket?: string
   tencent_captcha_randstr?: string
@@ -753,7 +754,14 @@ export interface CompositeRouteDecision {
   reason?: string
 }
 
-export interface ApiKey {
+export type ApiKeyBillingMode = 'personal' | 'project_first' | 'project_only'
+
+export interface ApiKeyBillingOptions {
+  billing_mode?: ApiKeyBillingMode
+  workspace_id?: number | null
+}
+
+export interface ApiKey extends ApiKeyBillingOptions {
   id: number
   user_id: number
   key: string
@@ -785,7 +793,7 @@ export interface ApiKey {
   reset_7d_at: string | null
 }
 
-export interface CreateApiKeyRequest {
+export interface CreateApiKeyRequest extends ApiKeyBillingOptions {
   name: string
   group_id?: number | null
   custom_key?: string // Optional custom API Key
@@ -798,7 +806,7 @@ export interface CreateApiKeyRequest {
   rate_limit_7d?: number
 }
 
-export interface UpdateApiKeyRequest {
+export interface UpdateApiKeyRequest extends ApiKeyBillingOptions {
   name?: string
   group_id?: number | null
   status?: 'active' | 'inactive'
@@ -1881,6 +1889,12 @@ export interface UsageLog {
   cache_read_cost: number
   total_cost: number
   actual_cost: number
+  project_payment?: {
+    workspace_id: number
+    project_paid: number
+    personal_paid: number
+    unfunded: number
+  }
   rate_multiplier: number
   long_context_billing_applied: boolean
   billing_type: number

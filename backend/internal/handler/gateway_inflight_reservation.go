@@ -138,7 +138,7 @@ func reserveInflightBalanceCtx(
 	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil {
 		return ctx, inflightNoop, nil
 	}
-	managed := apiKey.User.IsWorkspaceMember()
+	managed := apiKey.UsesWorkspaceBilling()
 	if !managed && !billing.InflightReservationEnabled() {
 		return ctx, inflightNoop, nil
 	}
@@ -152,7 +152,10 @@ func reserveInflightBalanceCtx(
 	if estimate <= 0 && !managed {
 		return ctx, inflightNoop, nil
 	}
-	res, err := billing.ReserveInflight(ctx, apiKey.User, apiKey.Group, subscription, estimate)
+	if apiKey.IsProjectKey() && !priced {
+		return ctx, inflightNoop, service.ErrUnpricedProjectRequest
+	}
+	res, err := billing.ReserveKeyInflight(ctx, apiKey, subscription, estimate)
 	if err != nil {
 		return ctx, inflightNoop, err
 	}

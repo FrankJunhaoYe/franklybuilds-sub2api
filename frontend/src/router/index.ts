@@ -13,6 +13,7 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
+import { projectInvitationRoute, projectInvitationToken } from '@/utils/projectInvitationRoute'
 
 /**
  * Route definitions with lazy loading
@@ -257,7 +258,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
-      title: 'Research workspaces',
+      title: 'Project groups',
       titleKey: 'researchWorkspace.title'
     }
   },
@@ -950,6 +951,11 @@ router.beforeEach(async (to, _from, next) => {
         next()
         return
       }
+      const projectToken = projectInvitationToken(to)
+      if (projectToken) {
+        next(projectInvitationRoute('/research-workspaces', projectToken))
+        return
+      }
       // Admin users go to admin dashboard, regular users go to user dashboard
       next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
       return
@@ -1000,6 +1006,11 @@ router.beforeEach(async (to, _from, next) => {
   // Route requires authentication
   if (!authStore.isAuthenticated) {
     // Not authenticated, redirect to login
+    const projectToken = to.name === 'ResearchWorkspaces' ? projectInvitationToken(to) : ''
+    if (projectToken) {
+      next(projectInvitationRoute('/login', projectToken))
+      return
+    }
     next({
       path: '/login',
       query: { redirect: to.fullPath } // Save intended destination

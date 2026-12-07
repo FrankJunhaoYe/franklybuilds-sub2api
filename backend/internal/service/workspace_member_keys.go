@@ -9,7 +9,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/workspace"
 )
 
-var ErrWorkspaceKeyRevoked = infraerrors.Forbidden("WORKSPACE_KEY_REVOKED", "该密钥已由课题组负责人撤销")
+var ErrWorkspaceKeyRevoked = infraerrors.Forbidden("WORKSPACE_KEY_REVOKED", "该密钥已由项目组负责人撤销")
 
 type apiKeyTransactionRepository interface {
 	WithAPIKeyTransaction(context.Context, func(context.Context) error) error

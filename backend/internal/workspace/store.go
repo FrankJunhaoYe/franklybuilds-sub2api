@@ -14,15 +14,15 @@ import (
 )
 
 var (
-	ErrNotFound = infraerrors.NotFound("WORKSPACE_NOT_FOUND", "课题组或组内资源不存在")
+	ErrNotFound = infraerrors.NotFound("WORKSPACE_NOT_FOUND", "项目组或组内资源不存在")
 	ErrBudget   = infraerrors.Conflict("WORKSPACE_BUDGET_EXCEEDED", "额度超出可分配预算")
 	ErrWeekly   = infraerrors.TooManyRequests("WORKSPACE_WEEKLY_LIMIT", "成员已达到本周限额")
 	ErrMonthly  = infraerrors.TooManyRequests("WORKSPACE_MONTHLY_LIMIT", "成员已达到本月限额")
-	ErrWallet   = infraerrors.TooManyRequests("WORKSPACE_OWNER_BALANCE", "课题组负责人余额不足，请先充值")
+	ErrWallet   = infraerrors.TooManyRequests("WORKSPACE_OWNER_BALANCE", "项目组负责人余额不足，请先充值")
 	ErrBalance  = infraerrors.TooManyRequests("WORKSPACE_BALANCE", "成员可用额度不足")
-	ErrPool     = infraerrors.TooManyRequests("WORKSPACE_POOL_EXHAUSTED", "课题组本月预算已用完")
-	ErrInactive = infraerrors.Forbidden("WORKSPACE_MEMBER_INACTIVE", "课题组成员已停用")
-	ErrGroup    = infraerrors.Forbidden("WORKSPACE_GROUP", "该课题组无法使用这个模型分组")
+	ErrPool     = infraerrors.TooManyRequests("WORKSPACE_POOL_EXHAUSTED", "项目组本月预算已用完")
+	ErrInactive = infraerrors.Forbidden("WORKSPACE_MEMBER_INACTIVE", "项目组成员或项目密钥已停用")
+	ErrGroup    = infraerrors.Forbidden("WORKSPACE_GROUP", "该项目组无法使用这个模型分组")
 )
 
 const emailSuffix = "@research-workspace.invalid"
@@ -59,10 +59,12 @@ type CreateInput struct {
 }
 
 type Group struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Platform string `json:"platform"`
-	Images   bool   `json:"images"`
+	ID                    int64   `json:"id"`
+	Name                  string  `json:"name"`
+	Platform              string  `json:"platform"`
+	Images                bool    `json:"images"`
+	RateMultiplier        float64 `json:"rate_multiplier"`
+	DefaultRateMultiplier float64 `json:"default_rate_multiplier"`
 }
 
 type MemberInput struct {
@@ -75,6 +77,7 @@ type MemberInput struct {
 type Member struct {
 	ID int64 `json:"id"`
 	MemberInput
+	LegacyManaged             bool    `json:"legacy_managed"`
 	LoginCode                 string  `json:"login_code"`
 	Active                    bool    `json:"active"`
 	WeekUsed                  float64 `json:"week_used"`
@@ -290,7 +293,23 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 		}
 		// The workspace lock serializes deletion with owner mutations and reservations.
 		// Keep the membership and billing records so accepted requests can still settle.
-		if _, err := tx.ExecContext(ctx, `UPDATE research_members SET active = FALSE WHERE workspace_id = $1`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE research_members SET active=FALSE,
+				deleted_at=CASE WHEN legacy_managed THEN deleted_at ELSE COALESCE(deleted_at,now()) END
+			WHERE workspace_id=$1
+		`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE api_keys SET status='disabled',updated_at=now()
+			WHERE project_workspace_id=$1 AND deleted_at IS NULL
+		`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE research_project_invitations SET revoked_at=now()
+			WHERE workspace_id=$1 AND accepted_at IS NULL AND revoked_at IS NULL
+		`, id); err != nil {
 			return err
 		}
 		if err := softDeleteMemberAccounts(ctx, tx, id, 0); err != nil {
@@ -298,13 +317,13 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE research_member_credentials c SET invite_digest = NULL, invite_expires_at = NULL
-			FROM research_members m WHERE c.user_id = m.user_id AND m.workspace_id = $1
+			FROM research_members m WHERE c.user_id = m.user_id AND m.workspace_id = $1 AND m.legacy_managed
 		`, id); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `
 			DELETE FROM research_member_sessions s USING research_members m
-			WHERE s.user_id = m.user_id AND m.workspace_id = $1
+			WHERE s.user_id = m.user_id AND m.workspace_id = $1 AND m.legacy_managed
 		`, id)
 		return err
 	})
@@ -332,8 +351,10 @@ func (s *Store) Groups(ctx context.Context) ([]Group, error) {
 
 func listGroups(ctx context.Context, q workspaceRowsQueryer, id int64) ([]Group, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT g.id, g.name, g.platform, g.allow_image_generation
+		SELECT g.id, g.name, g.platform, g.allow_image_generation,
+			COALESCE(wr.rate_multiplier,g.rate_multiplier),g.rate_multiplier
 		FROM groups g
+		LEFT JOIN research_workspace_group_rates wr ON wr.group_id=g.id AND wr.workspace_id=$1
 		WHERE `+supportedGroups+` AND ($1 = 0 OR EXISTS(
 			SELECT 1 FROM research_workspaces w JOIN users owner ON owner.id = w.owner_id
 			WHERE w.id = $1 AND `+workspaceGroupAccess+`
@@ -346,7 +367,7 @@ func listGroups(ctx context.Context, q workspaceRowsQueryer, id int64) ([]Group,
 	out := []Group{}
 	for rows.Next() {
 		var item Group
-		if err := rows.Scan(&item.ID, &item.Name, &item.Platform, &item.Images); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.Platform, &item.Images, &item.RateMultiplier, &item.DefaultRateMultiplier); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -367,7 +388,7 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (Workspace, error) {
 		var owner int64
 		err := tx.QueryRowContext(ctx, `
 			SELECT id FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL AND status = 'active'
-				AND NOT EXISTS (SELECT 1 FROM research_members WHERE user_id = users.id)
+				AND NOT EXISTS (SELECT 1 FROM research_members WHERE user_id = users.id AND legacy_managed)
 			ORDER BY id LIMIT 1
 		`, strings.TrimSpace(in.OwnerEmail)).Scan(&owner)
 		if errors.Is(err, sql.ErrNoRows) {

@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/workspace"
 	"github.com/shopspring/decimal"
 )
 
@@ -17,12 +18,14 @@ var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerpri
 
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
-	RequestID              string
-	APIKeyID               int64
-	RequestFingerprint     string
-	RequestPayloadHash     string
-	WorkspaceMember        bool
-	WorkspaceReservationID string
+	RequestID                 string
+	APIKeyID                  int64
+	RequestFingerprint        string
+	RequestPayloadHash        string
+	WorkspaceMember           bool
+	ProjectBilling            bool
+	SharedWalletReservationID string
+	WorkspaceReservationID    string
 
 	UserID              int64
 	AccountID           int64
@@ -171,6 +174,8 @@ type AccountQuotaState struct {
 
 type UsageBillingApplyResult struct {
 	Applied                 bool
+	ProjectPayment          *workspace.ProjectPayment
+	SharedWalletDebit       *float64
 	APIKeyQuotaExhausted    bool
 	WorkspaceBalanceOwnerID int64              // owner whose wallet was debited
 	NewBalance              *float64           // post-deduction balance (nil = no balance deduction)

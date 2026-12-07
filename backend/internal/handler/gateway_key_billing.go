@@ -90,6 +90,9 @@ func keyBillingIncludes(c *gin.Context, section string) bool {
 }
 
 func (h *GatewayHandler) resolveKeyBillingRate(c *gin.Context, apiKey *service.APIKey) (float64, bool) {
+	if rate, _, ok := service.ProjectPricingFromContext(c.Request.Context()); ok {
+		return rate, true
+	}
 	groupRate := apiKey.Group.RateMultiplier
 	switch apiKey.Group.Platform {
 	case service.PlatformOpenAI, service.PlatformGrok:
@@ -108,7 +111,7 @@ func (h *GatewayHandler) resolveKeyBillingRate(c *gin.Context, apiKey *service.A
 func buildKeyBillingInfo(apiKey *service.APIKey, resolvedRate float64, now time.Time) keyBillingInfoResponse {
 	groupRate := apiKey.Group.RateMultiplier
 	var userRate *float64
-	if resolvedRate != groupRate {
+	if resolvedRate != groupRate && !apiKey.IsProjectKey() {
 		userRate = &resolvedRate
 	}
 	appliedPeak := apiKey.Group.PeakMultiplierAt(now)

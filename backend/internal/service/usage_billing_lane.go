@@ -222,7 +222,7 @@ func (c *UsageBillingLaneCombiner) execute(batch []*usageBillingLaneRequest) {
 	cmds := make([]*UsageBillingCommand, len(batch))
 	for i, req := range batch {
 		cmds[i] = req.cmd
-		if req.cmd.WorkspaceMember {
+		if req.cmd.WorkspaceMember || req.cmd.SharedWalletReservationID != "" {
 			// Workspace debits and usage rows are written by the single-command
 			// settlement transaction. Keep the same per-user ordering.
 			c.singleApplies.Add(uint64(len(batch)))

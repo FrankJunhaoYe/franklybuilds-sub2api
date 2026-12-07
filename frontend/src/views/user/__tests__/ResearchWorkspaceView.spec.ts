@@ -16,6 +16,7 @@ const { list, overview, keys, revokeKey, adminList, adminOverview, adminDeleteMe
 vi.mock('@/api/researchWorkspaces', () => ({
   researchWorkspaces: {
     list, overview, keys, revokeKey,
+    me: vi.fn().mockResolvedValue({ workspace: null, invites: [] }),
     admin: { list: adminList, overview: adminOverview, deleteMember: adminDeleteMember }
   }
 }))
@@ -24,7 +25,7 @@ vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({
   default: { template: '<div><slot /></div>' }
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({}) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({}), useRoute: () => ({ query: {} }) }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
   useI18n: () => ({ t: (key: string) => key })
@@ -42,7 +43,7 @@ describe('ResearchWorkspaceView', () => {
     keys.mockResolvedValueOnce(memberKeys)
     keys.mockResolvedValueOnce(memberKeys.map(key => key.id === 2 ? { ...key, status: 'disabled' } : key))
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const wrapper = mount(ResearchWorkspaceView, { global: { stubs: { teleport: true } } })
+    const wrapper = mount(ResearchWorkspaceView, { global: { stubs: { teleport: true, RouterLink: true } } })
 
     try {
       await flushPromises()
@@ -80,7 +81,7 @@ describe('ResearchWorkspaceView', () => {
     adminList.mockResolvedValue([space])
     adminOverview.mockResolvedValueOnce(data).mockResolvedValueOnce({ ...data, members: [] })
     adminDeleteMember.mockRejectedValueOnce(new Error('Could not delete this member')).mockResolvedValueOnce(undefined)
-    const wrapper = mount(ResearchWorkspaceView, { global: { stubs: { teleport: true } } })
+    const wrapper = mount(ResearchWorkspaceView, { global: { stubs: { teleport: true, RouterLink: true } } })
     const button = (label: string) => {
       const match = wrapper.findAll('button').find(item => item.text() === label)
       if (!match) throw new Error('Missing button ' + label)

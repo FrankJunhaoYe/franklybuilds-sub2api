@@ -38,6 +38,7 @@ func TestRedactAuditBody_JSONRedactsSecrets(t *testing.T) {
 		"credentials": {"api_key": "sk-secret-123", "base_url": "https://evil.example.com"},
 		"new_password": "hunter2",
 		"totp_code": "123456",
+		"project_invite": "rwp_invitation-proof",
 		"nested": [{"access_token": "tok_abc"}]
 	}`)
 	out := RedactAuditBody(raw, "application/json")
@@ -48,7 +49,7 @@ func TestRedactAuditBody_JSONRedactsSecrets(t *testing.T) {
 	}
 
 	// 敏感字段被擦除。
-	for _, secret := range []string{"sk-secret-123", "hunter2", "123456", "tok_abc"} {
+	for _, secret := range []string{"sk-secret-123", "hunter2", "123456", "tok_abc", "rwp_invitation-proof"} {
 		if strings.Contains(out, secret) {
 			t.Fatalf("redacted body still contains secret %q: %s", secret, out)
 		}
@@ -59,6 +60,13 @@ func TestRedactAuditBody_JSONRedactsSecrets(t *testing.T) {
 	}
 	if !strings.Contains(out, "acc1") {
 		t.Fatalf("name should be preserved: %s", out)
+	}
+}
+
+func TestRedactAuditQuery_ProjectInvitation(t *testing.T) {
+	out := RedactAuditQuery("project%5Finvite=rwp_invitation-proof&tab=projects&project_invite=rwp_other-proof")
+	if strings.Contains(out, "rwp_invitation-proof") || strings.Contains(out, "rwp_other-proof") || !strings.Contains(out, "tab=projects") {
+		t.Fatalf("unexpected redacted query: %s", out)
 	}
 }
 

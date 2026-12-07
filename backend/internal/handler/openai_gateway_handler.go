@@ -3236,7 +3236,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	defer inflightDone()
 	ctx = inflightCtx
-	workspaceMember := apiKey.User.IsWorkspaceMember()
+	workspaceMember := apiKey.UsesWorkspaceBilling()
 	var workspaceTurnHolds sync.Map
 	takeWorkspaceTurnHold := func(turn int) *service.InflightReservation {
 		value, _ := workspaceTurnHolds.LoadAndDelete(turn)
@@ -3639,7 +3639,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if previous := takeWorkspaceTurnHold(turn); previous != nil {
 						previous.HandlerDone()
 					}
-					turnCtx, _, err := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(model, payload))
+					turnPricingCtx, err := h.apiKeyService.WithProjectPricing(ctx, apiKey)
+					if err != nil {
+						_, _, message, _ := billingErrorDetails(err)
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, err)
+					}
+					turnCtx, _, err := reserveInflightBalanceCtx(turnPricingCtx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(model, payload))
 					if err != nil {
 						_, _, message, _ := billingErrorDetails(err)
 						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, err)
@@ -3683,6 +3688,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
 				// 无法中途换号）。本 turn 的准入与计费共用同一 pricingAt。
 				turnBillingCtx := turnBillingAPIKeys.begin(wsAttemptCtx, h.apiKeyService, turn, apiKey)
+				if value, ok := workspaceTurnHolds.Load(turn); ok {
+					if reservation, ok := value.(*service.InflightReservation); ok {
+						turnBillingCtx = service.WithInflightProjectPricing(turnBillingCtx, reservation)
+					}
+				}
 				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
 				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
 					reqLog.Info("openai.websocket_turn_profit_vetoed",
@@ -3730,6 +3740,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					if reservation := takeWorkspaceTurnHold(turn); reservation != nil {
 						recordCtx = service.WithInflightReservation(ctx, reservation)
+						recordCtx = service.WithInflightProjectPricing(recordCtx, reservation)
 						defer reservation.HandlerDone()
 					}
 				}

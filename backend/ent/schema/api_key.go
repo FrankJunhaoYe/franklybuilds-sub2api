@@ -44,6 +44,8 @@ func (APIKey) Fields() []ent.Field {
 		field.Int64("group_id").
 			Optional().
 			Nillable(),
+		field.Int64("project_workspace_id").Optional().Nillable(),
+		field.String("project_billing_mode").Default("personal"),
 		field.String("status").
 			MaxLen(20).
 			Default(domain.StatusActive),

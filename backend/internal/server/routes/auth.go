@@ -24,6 +24,7 @@ func RegisterAuthRoutes(
 ) {
 	// 创建速率限制器
 	rateLimiter := middleware.NewRateLimiter(redisClient)
+	h.Auth.ConfigureProjectInvitations(h.Workspace)
 
 	// 公开接口
 	auth := v1.Group("/auth")
@@ -32,6 +33,9 @@ func RegisterAuthRoutes(
 	// 认证事件（登录/注册/2FA/token 刷新失败）入审计
 	auth.Use(gin.HandlerFunc(auditLog))
 	{
+		auth.POST("/project-invitation", rateLimiter.LimitWithOptions("project-invitation-preview", 20, time.Minute, middleware.RateLimitOptions{
+			FailureMode: middleware.RateLimitFailClose,
+		}), h.Auth.ProjectInvitation)
 		if h.Lottery != nil {
 			auth.POST("/lottery/visit", rateLimiter.LimitWithOptions("lottery-visit", 20, time.Minute, middleware.RateLimitOptions{
 				FailureMode: middleware.RateLimitFailClose,
