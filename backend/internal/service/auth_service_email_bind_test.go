@@ -79,7 +79,7 @@ func newAuthServiceForEmailBindWithRefreshCache(
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 	_, err = db.Exec(`
-CREATE TABLE research_members (user_id INTEGER PRIMARY KEY);
+CREATE TABLE research_members (user_id INTEGER PRIMARY KEY, legacy_managed BOOLEAN NOT NULL DEFAULT TRUE);
 CREATE TABLE IF NOT EXISTS user_provider_default_grants (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	user_id INTEGER NOT NULL,

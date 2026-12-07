@@ -468,11 +468,12 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		return
 	}
 
+	sharedWalletDebit := result != nil && result.SharedWalletDebit != nil
 	if p.IsSubscriptionBill {
 		if p.Cost.ActualCost > 0 && p.User != nil && p.APIKey != nil && p.APIKey.GroupID != nil {
 			deps.billingCacheService.QueueUpdateSubscriptionUsage(p.User.ID, *p.APIKey.GroupID, p.Cost.ActualCost)
 		}
-	} else if p.Cost.ActualCost > 0 && p.User != nil && !p.User.IsWorkspaceMember() && !p.APIKey.IsProjectKey() && result.SharedWalletDebit == nil {
+	} else if p.Cost.ActualCost > 0 && p.User != nil && !p.User.IsWorkspaceMember() && !p.APIKey.IsProjectKey() && !sharedWalletDebit {
 		syncBalanceCacheAfterDeduction(ctx, p, deps, result)
 	}
 
@@ -495,7 +496,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		}
 	}
 
-	if deps.balanceNotifyService != nil && !p.APIKey.IsProjectKey() && result.SharedWalletDebit == nil {
+	if deps.balanceNotifyService != nil && !p.APIKey.IsProjectKey() && !sharedWalletDebit {
 		deps.balanceNotifyService.submitUsageNotifications(p, deps, result)
 	}
 }
