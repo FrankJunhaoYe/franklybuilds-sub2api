@@ -168,7 +168,7 @@
                   :platform="row.group.platform"
                   :subscription-type="row.group.subscription_type"
                   :rate-multiplier="row.group.rate_multiplier"
-                  :user-rate-multiplier="userGroupRates[row.group.id]"
+                  :user-rate-multiplier="row.workspace_id ? projectRateByGroup[row.group.id] : userGroupRates[row.group.id]"
                   :peak-rate-enabled="row.group.peak_rate_enabled"
                   :peak-start="row.group.peak_start"
                   :peak-end="row.group.peak_end"
@@ -177,7 +177,7 @@
                 <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{
                   t('keys.noGroup')
                 }}</span>
-                <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.selectGroup') }}</span>
+                <span class="text-xs text-gray-500 dark:text-gray-400">{{ row.workspace_id && row.billing_mode ? t('researchWorkspace.billing.' + row.billing_mode) : t('keys.selectGroup') }}</span>
                 <svg
                   class="h-3.5 w-3.5 text-gray-400 opacity-60 transition-opacity group-hover/dropdown:opacity-100"
                   fill="none"
@@ -496,6 +496,18 @@
           />
         </div>
 
+        <div v-if="projectMembership || formData.billing_mode !== 'personal'">
+          <label class="input-label" for="key-billing-mode">{{ t('researchWorkspace.billingMode') }}</label>
+          <select id="key-billing-mode" v-model="formData.billing_mode" class="input" @change="changeBillingMode">
+            <option value="personal">{{ t('researchWorkspace.billing.personal') }}</option>
+            <option value="project_first" :disabled="!projectMembership?.active">{{ t('researchWorkspace.billing.project_first') }}</option>
+            <option value="project_only" :disabled="!projectMembership?.active">{{ t('researchWorkspace.billing.project_only') }}</option>
+          </select>
+          <p v-if="formData.billing_mode !== 'personal'" class="mt-2 text-xs text-gray-500 dark:text-dark-400">
+            {{ projectMembership?.active ? t('researchWorkspace.' + formData.billing_mode + 'Hint', { name: projectMembership.name }) : t('researchWorkspace.projectPermissionUnavailable') }}
+          </p>
+        </div>
+
         <fieldset v-if="!showEditModal" data-tour="key-form-provider">
           <legend class="input-label">{{ t('keys.providerLabel') }}</legend>
           <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -540,7 +552,7 @@
             </label>
           </div>
           <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400" aria-live="polite">
-            {{ groups.length === 0 ? t('common.noGroupsAvailable') : t(`keys.providerHints.${createProvider}`) }}
+            {{ billingGroupOptions.length === 0 ? t('common.noGroupsAvailable') : t(`keys.providerHints.${createProvider}`) }}
           </p>
         </fieldset>
 
@@ -1203,6 +1215,7 @@
 <script setup lang="ts">
 	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'
+	import { useRoute, useRouter } from 'vue-router'
 	import { useAppStore } from '@/stores/app'
 	import { useOnboardingStore } from '@/stores/onboarding'
 	import { useClipboard } from '@/composables/useClipboard'
@@ -1210,6 +1223,7 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 
 const { t } = useI18n()
 import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
+import { researchWorkspaces, type ProjectMembership } from '@/api/researchWorkspaces'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
@@ -1225,7 +1239,7 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
-	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
+	import type { ApiKey, ApiKeyBillingMode, ApiKeyBillingOptions, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
@@ -1246,7 +1260,7 @@ const formatDateTimeLocal = (isoDate: string): string => {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-interface GroupOption {
+interface GroupOption extends Record<string, unknown> {
   value: number
   label: string
   description: string | null
@@ -1382,6 +1396,9 @@ let resetTimer: ReturnType<typeof setInterval> | null = null
 const usageStats = ref<Record<string, BatchApiKeyUsageStats>>({})
 const usageLoading = ref(false)
 const userGroupRates = ref<Record<number, number>>({})
+const route = useRoute()
+const router = useRouter()
+const projectMembership = ref<ProjectMembership | null>(null)
 
 const pagination = ref({
   page: 1,
@@ -1444,6 +1461,7 @@ const setGroupButtonRef = (keyId: number, el: Element | ComponentPublicInstance 
 const formData = ref({
   name: '',
   group_id: null as number | null,
+  billing_mode: 'personal' as ApiKeyBillingMode,
   status: 'active' as 'active' | 'inactive',
   use_custom_key: false,
   custom_key: '',
@@ -1539,17 +1557,41 @@ const groupOptions = computed(() =>
   }))
 )
 
+const projectRateByGroup = computed<Record<number, number | undefined>>(() =>
+  Object.fromEntries(projectMembership.value?.groups.map((group) => [group.id, group.rate_multiplier]) ?? []))
 const createProvider = ref<KeyGroupProvider>('anthropic')
+const projectGroupOptions = computed<GroupOption[]>(() => projectMembership.value?.active
+  ? projectMembership.value.groups.map((group) => ({
+    value: group.id,
+    label: group.name,
+    description: group.description ?? null,
+    rate: group.default_rate_multiplier ?? group.rate_multiplier ?? 1,
+    userRate: group.rate_multiplier ?? null,
+    peakRateEnabled: group.peak_rate_enabled ?? false,
+    peakStart: group.peak_start ?? '',
+    peakEnd: group.peak_end ?? '',
+    peakRateMultiplier: group.peak_rate_multiplier ?? 1,
+    subscriptionType: 'standard',
+    platform: group.platform as GroupPlatform
+  }))
+  : [])
+const billingGroupOptions = computed(() => formData.value.billing_mode === 'personal' ? groupOptions.value : projectGroupOptions.value)
 const createProviderOptions = computed(() => KEY_GROUP_PROVIDERS.map((value) => ({
   value,
   label: t(`keys.providers.${value}`),
-  count: groups.value.filter((group) => getKeyGroupProvider(group.platform) === value).length
+  count: billingGroupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === value).length
 })))
 
 const formGroupOptions = computed(() => showEditModal.value
-  ? groupOptions.value
-  : groupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === createProvider.value)
+  ? billingGroupOptions.value
+  : billingGroupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === createProvider.value)
 )
+
+const changeBillingMode = () => {
+  if (!billingGroupOptions.value.some((option) => option.value === formData.value.group_id)) {
+    formData.value.group_id = null
+  }
+}
 
 const selectCreateProvider = (provider: KeyGroupProvider) => {
   if (createProvider.value === provider) return
@@ -1722,6 +1764,7 @@ const editKey = (key: ApiKey) => {
   formData.value = {
     name: key.name,
     group_id: key.group_id,
+    billing_mode: key.billing_mode ?? 'personal',
     status: key.status === 'quota_exhausted' || key.status === 'expired' ? 'inactive' : key.status,
     use_custom_key: false,
     custom_key: '',
@@ -1755,6 +1798,10 @@ const toggleKeyStatus = async (key: ApiKey) => {
 }
 
 const openGroupSelector = (key: ApiKey) => {
+  if (key.workspace_id) {
+    editKey(key)
+    return
+  }
   if (groupSelectorKeyId.value === key.id) {
     groupSelectorKeyId.value = null
     dropdownPosition.value = null
@@ -1825,6 +1872,14 @@ const handleSubmit = async () => {
     appStore.showError(t('keys.groupRequired'))
     return
   }
+  const projectBilling = formData.value.billing_mode !== 'personal'
+  if (projectBilling && (!projectMembership.value?.active || !projectGroupOptions.value.some((option) => option.value === formData.value.group_id))) {
+    appStore.showError(t('researchWorkspace.projectPermissionUnavailable'))
+    return
+  }
+  const billing: ApiKeyBillingOptions | undefined = projectBilling || selectedKey.value?.workspace_id
+    ? { billing_mode: formData.value.billing_mode, workspace_id: projectBilling ? projectMembership.value?.id : null }
+    : undefined
 
   // Validate custom key if enabled
   if (!showEditModal.value && formData.value.use_custom_key) {
@@ -1877,6 +1932,7 @@ const handleSubmit = async () => {
   try {
     if (showEditModal.value && selectedKey.value) {
       const updates: UpdateApiKeyRequest = {
+        ...billing,
         name: formData.value.name,
         group_id: formData.value.group_id,
         ip_whitelist: ipWhitelist,
@@ -1902,7 +1958,8 @@ const handleSubmit = async () => {
         ipBlacklist,
         quota,
         expiresInDays,
-        rateLimitData
+        rateLimitData,
+        billing
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -1912,8 +1969,9 @@ const handleSubmit = async () => {
     }
     closeModals()
     loadApiKeys()
-  } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToSave')
+  } catch (error: unknown) {
+    const result = error as { detail?: string; message?: string; response?: { data?: { detail?: string } } }
+    const errorMsg = result.detail || result.response?.data?.detail || result.message || t('keys.failedToSave')
     appStore.showError(errorMsg)
     // Don't advance tour on error
   } finally {
@@ -1948,6 +2006,7 @@ const closeModals = () => {
   formData.value = {
     name: '',
     group_id: null,
+    billing_mode: 'personal',
     status: 'active',
     use_custom_key: false,
     custom_key: '',
@@ -2100,9 +2159,26 @@ onMounted(() => {
   loadGroups()
   loadUserGroupRates()
   loadPublicSettings()
+  void loadProjectMembership()
   document.addEventListener('click', closeGroupSelector)
   resetTimer = setInterval(() => { now.value = new Date() }, 60000)
 })
+
+async function loadProjectMembership() {
+  try {
+    projectMembership.value = (await researchWorkspaces.me()).workspace
+    if (route?.query.create !== 'project') return
+    const query = { ...route.query }
+    delete query.create
+    await router.replace({ query })
+    if (projectMembership.value?.active) {
+      formData.value.billing_mode = 'project_only'
+      showCreateModal.value = true
+    }
+  } catch {
+    if (route?.query.create === 'project') appStore.showError(t('researchWorkspace.loadFailed'))
+  }
+}
 
 onUnmounted(() => {
   document.removeEventListener('click', closeGroupSelector)

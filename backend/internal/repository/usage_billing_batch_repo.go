@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/workspace"
 )
 
 var (
@@ -348,8 +349,27 @@ func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64
 		return nil
 	}
 
+	balance, held, err := workspace.ProjectWalletFunds(ctx, tx, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrUserNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if held.IsPositive() && balance.Sub(held).LessThan(group.sum) {
+		running := balance
+		for _, i := range group.indexes {
+			result := outcomes[i].Result
+			if err := debitProtectedUsageBalance(ctx, tx, userID, running, held, usageBillingAmount(cmds[i].BalanceCost), result); err != nil {
+				return err
+			}
+			running = decimal.NewFromFloat(*result.NewBalance)
+		}
+		return nil
+	}
+
 	var newBalance decimal.Decimal
-	err := tx.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		UPDATE users
 		SET balance = balance - $1,
 			updated_at = NOW()

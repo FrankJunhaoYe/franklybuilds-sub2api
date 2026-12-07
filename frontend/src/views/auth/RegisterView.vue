@@ -11,6 +11,11 @@
         </p>
       </div>
 
+      <div v-if="projectInvite || projectInviteLoading || projectInviteError" role="status" class="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm leading-6 text-primary-800 dark:border-primary-800 dark:bg-primary-950 dark:text-primary-200">
+        <p v-if="projectInvite">{{ t('researchWorkspace.registerInvitation', { name: projectInvite.workspace_name }) }}</p>
+        <p v-else>{{ projectInviteError || t('common.loading') }}</p>
+      </div>
+
       <!-- Registration Disabled Message -->
       <div v-if="lotteryInviteNotice" role="status" class="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm leading-6 text-primary-800 dark:border-primary-800 dark:bg-primary-950 dark:text-primary-200">
         <p v-if="lotteryInviteName" class="font-semibold">{{ lotteryInviteName }}</p>
@@ -48,6 +53,7 @@
               required
               autofocus
               autocomplete="email"
+              :readonly="!!projectInvite"
               :disabled="registrationActionDisabled"
               class="input pl-11"
               :class="{ 'input-error': errors.email }"
@@ -300,7 +306,7 @@
           {{
             isLoading
               ? t('auth.processing')
-              : emailVerifyEnabled
+              : emailVerifyEnabled && !projectInvite
                 ? t('auth.continue')
                 : t('auth.createAccount')
           }}
@@ -358,7 +364,7 @@
       <p class="text-gray-500 dark:text-dark-400">
         {{ t('auth.alreadyHaveAccount') }}
         <router-link
-          to="/login"
+          :to="loginDestination"
           class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
         >
           {{ t('auth.signIn') }}
@@ -371,6 +377,8 @@
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { projectInvitation, type ProjectInvitationDetails } from '@/api/researchWorkspaces'
+import { projectInvitationRoute, projectInvitationToken } from '@/utils/projectInvitationRoute'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import LinuxDoOAuthSection from '@/components/auth/LinuxDoOAuthSection.vue'
@@ -412,6 +420,14 @@ const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 
 const router = useRouter()
 const route = useRoute()
+const projectInviteToken = computed(() => projectInvitationToken(route))
+const projectInvite = ref<ProjectInvitationDetails>()
+const projectInviteLoading = ref(false)
+const projectInviteError = ref('')
+const projectDestination = computed(() => projectInvitationRoute('/research-workspaces', projectInviteToken.value))
+const loginDestination = computed(() => projectInviteToken.value
+  ? projectInvitationRoute('/login', projectInviteToken.value)
+  : '/login')
 const authStore = useAuthStore()
 const lotteryVisitLoading = ref(false)
 const lotteryInviteNotice = ref(''), lotteryInviteName = ref('')
@@ -534,11 +550,11 @@ const validationToastMessage = computed(() =>
 
 const showOAuthLogin = computed(
   () =>
-    linuxdoOAuthEnabled.value ||
+    !projectInviteToken.value && (linuxdoOAuthEnabled.value ||
     wechatOAuthEnabled.value ||
     oidcOAuthEnabled.value ||
     githubOAuthEnabled.value ||
-    googleOAuthEnabled.value
+    googleOAuthEnabled.value)
 )
 
 const agreementGateActive = computed(
@@ -546,7 +562,8 @@ const agreementGateActive = computed(
 )
 
 const registrationActionDisabled = computed(
-  () => isLoading.value || !settingsLoaded.value || agreementGateActive.value || lotteryVisitLoading.value
+  () => isLoading.value || !settingsLoaded.value || agreementGateActive.value || lotteryVisitLoading.value ||
+    (projectInviteToken.value !== '' && (projectInviteLoading.value || !projectInvite.value))
 )
 
 watch(validationToastMessage, (value, previousValue) => {
@@ -567,6 +584,7 @@ function syncAffiliateReferralCode(): string {
 
 onMounted(async () => {
   syncAffiliateReferralCode()
+  if (projectInviteToken.value) void loadProjectInvitation(projectInviteToken.value)
   await captureLotteryInvitation()
 
   try {
@@ -616,6 +634,19 @@ onMounted(async () => {
     settingsLoaded.value = true
   }
 })
+
+async function loadProjectInvitation(token: string) {
+  projectInviteLoading.value = true
+  try {
+    const invitation = await projectInvitation(token)
+    projectInvite.value = invitation
+    formData.email = invitation.email
+  } catch {
+    projectInviteError.value = t('researchWorkspace.inviteInvalid')
+  } finally {
+    projectInviteLoading.value = false
+  }
+}
 
 async function captureLotteryInvitation() {
   const code = route.query.lottery_invite
@@ -1017,6 +1048,7 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleRegister(): Promise<void> {
+  if (registrationActionDisabled.value) return
   // Clear previous error
   errorMessage.value = ''
 
@@ -1076,7 +1108,7 @@ async function handleRegister(): Promise<void> {
     }
 
     // If email verification is enabled, redirect to verification page
-    if (emailVerifyEnabled.value) {
+    if (emailVerifyEnabled.value && !projectInvite.value) {
       // Store registration data in sessionStorage
       sessionStorage.setItem(
         'register_data',
@@ -1102,6 +1134,7 @@ async function handleRegister(): Promise<void> {
     await authStore.register({
       email: formData.email,
       password: formData.password,
+      ...(projectInvite.value ? { project_invite: projectInviteToken.value } : {}),
       turnstile_token:
         turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
       tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
@@ -1116,7 +1149,7 @@ async function handleRegister(): Promise<void> {
     appStore.showSuccess(t('auth.accountCreatedSuccess', { siteName: siteName.value }))
 
     // Redirect to dashboard
-    await router.push('/dashboard')
+    await router.push(projectInvite.value ? projectDestination.value : '/dashboard')
   } catch (error: unknown) {
     // Handle registration error
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.registrationFailed'))

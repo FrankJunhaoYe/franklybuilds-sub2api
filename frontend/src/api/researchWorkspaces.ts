@@ -17,6 +17,13 @@ export interface ResearchGroup {
   name: string
   platform: string
   images: boolean
+  rate_multiplier?: number
+  default_rate_multiplier?: number
+  description?: string | null
+  peak_rate_enabled?: boolean
+  peak_start?: string
+  peak_end?: string
+  peak_rate_multiplier?: number
 }
 
 export interface ResearchMemberInput {
@@ -28,6 +35,7 @@ export interface ResearchMemberInput {
 
 export interface ResearchMember extends ResearchMemberInput {
   id: number
+  legacy_managed?: boolean
   login_code: string
   active: boolean
   available: number
@@ -105,6 +113,36 @@ export interface ResearchMemberInvite {
   expires_at: string
 }
 
+export interface ProjectInvitation {
+  id: number
+  workspace_id: number
+  workspace_name: string
+  expires_at: string
+}
+
+export interface ProjectInvitationDetails extends ProjectInvitation {
+  email: string
+}
+
+export interface ProjectMembership {
+  id: number
+  name: string
+  active: boolean
+  available: number
+  entitlement: number
+  groups: ResearchGroup[]
+}
+
+export interface ProjectMemberHome {
+  workspace: ProjectMembership | null
+  invites: ProjectInvitation[]
+}
+
+export interface ProjectGroupRate {
+  group_id: number
+  rate_multiplier: number
+}
+
 export interface ResearchCreateInput {
   owner_email: string
   name: string
@@ -118,9 +156,23 @@ const adminRoot = '/admin' + root
 const path = (workspace: number) => `${root}/${workspace}`
 const adminPath = (workspace: number) => `${adminRoot}/${workspace}`
 const members = (workspace: number, member?: number) => `${path(workspace)}/members${member ? '/' + member : ''}`
+const invitations = (workspace: number) => `${path(workspace)}/invitations`
+export const projectInvitation = (token: string) =>
+  apiClient.post<ProjectInvitationDetails>('/auth/project-invitation', { token }).then(({ data }) => data)
 type UsageFilters = { member?: number; model?: string; before?: number }
 
 export const researchWorkspaces = {
+  me: () => apiClient.get<ProjectMemberHome>(root + '/me').then(({ data }) => data),
+  myUsage: (params: UsageFilters) =>
+    apiClient.get<ResearchCharge[]>(root + '/me/usage', { params }).then(({ data }) => data),
+  leave: () => apiClient.delete(root + '/me'),
+  inviteByEmail: (workspace: number, email: string) => apiClient.post(invitations(workspace), { email }),
+  listInvitations: (workspace: number) =>
+    apiClient.get<ProjectInvitationDetails[]>(invitations(workspace)).then(({ data }) => data),
+  revokeInvitation: (workspace: number, invite: number) => apiClient.delete(`${invitations(workspace)}/${invite}`),
+  resendInvitation: (invite: number) => apiClient.post(`${root}/invitations/${invite}/resend`),
+  acceptInvitation: (invite: number, token: string) =>
+    apiClient.post(`${root}/invitations/${invite}/accept`, { token }),
   list: () => apiClient.get<ResearchWorkspace[]>(root).then(({ data }) => data),
   admin: {
     list: () => apiClient.get<AdminResearchWorkspace[]>(adminRoot).then(({ data }) => data),
@@ -128,6 +180,10 @@ export const researchWorkspaces = {
     usage: (workspace: number, params: UsageFilters) =>
       apiClient.get<ResearchCharge[]>(adminPath(workspace) + '/usage', { params }).then(({ data }) => data),
     remove: (workspace: number) => apiClient.delete(adminPath(workspace)),
+    rates: (workspace: number) =>
+      apiClient.get<ProjectGroupRate[]>(adminPath(workspace) + '/rates').then(({ data }) => data),
+    saveRates: (workspace: number, rates: ProjectGroupRate[]) =>
+      apiClient.put(adminPath(workspace) + '/rates', { rates }),
     deleteMember: (workspace: number, member: number) => apiClient.delete(`${adminPath(workspace)}/members/${member}`)
   },
   groups: () => apiClient.get<ResearchGroup[]>(adminRoot + '/groups').then(({ data }) => data),

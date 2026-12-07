@@ -10,6 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/workspace"
+	"github.com/shopspring/decimal"
 )
 
 type usageBillingRepository struct {
@@ -179,7 +180,18 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
-	if cmd.WorkspaceMember {
+	if cmd.ProjectBilling {
+		ownerID, newPersonal, projectPayment, err := workspace.SettleProject(ctx, tx, workspace.Settlement{
+			UserID: cmd.UserID, APIKeyID: cmd.APIKeyID, Model: cmd.Model,
+			RequestID: cmd.RequestID, Amount: cmd.BalanceCost, ReservationID: cmd.WorkspaceReservationID,
+			InputTokens: cmd.InputTokens, OutputTokens: cmd.OutputTokens, CacheCreationTokens: cmd.CacheCreationTokens,
+			CacheReadTokens: cmd.CacheReadTokens, ImageCount: cmd.ImageCount,
+		})
+		if err != nil {
+			return err
+		}
+		result.WorkspaceBalanceOwnerID, result.NewBalance, result.ProjectPayment = ownerID, newPersonal, &projectPayment
+	} else if cmd.WorkspaceMember {
 		ownerID, sufficient, err := workspace.Settle(ctx, tx, workspace.Settlement{
 			UserID: cmd.UserID, APIKeyID: cmd.APIKeyID, Model: cmd.Model,
 			RequestID: cmd.RequestID, Amount: cmd.BalanceCost, ReservationID: cmd.WorkspaceReservationID,
@@ -192,13 +204,16 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 		result.WorkspaceBalanceOwnerID = ownerID
 		result.BalanceOverdrafted = !sufficient
-	} else if cmd.BalanceCost > 0 {
-		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
+	} else if cmd.SharedWalletReservationID != "" && cmd.BalanceCost > 0 {
+		balance, paid, sufficient, err := workspace.DebitProjectWalletPersonal(ctx, tx, cmd.UserID, cmd.SharedWalletReservationID, cmd.BalanceCost)
 		if err != nil {
 			return err
 		}
-		result.NewBalance = &newBalance
-		result.BalanceOverdrafted = !sufficient
+		result.NewBalance, result.SharedWalletDebit, result.BalanceOverdrafted = &balance, &paid, !sufficient
+	} else if cmd.BalanceCost > 0 {
+		if err := debitOrdinaryUsageBalance(ctx, tx, cmd.UserID, cmd.BalanceCost, result); err != nil {
+			return err
+		}
 	}
 
 	// Key 已不存在时跳过其自身的额度/限速计数，其余结算项不受影响。
@@ -256,6 +271,38 @@ func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscrip
 	return service.ErrSubscriptionNotFound
 }
 
+func debitOrdinaryUsageBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64, result *service.UsageBillingApplyResult) error {
+	balance, held, err := workspace.ProjectWalletFunds(ctx, tx, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrUserNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if held.IsPositive() && balance.Sub(held).LessThan(decimal.NewFromFloat(amount)) {
+		return debitProtectedUsageBalance(ctx, tx, userID, balance, held, decimal.NewFromFloat(amount), result)
+	}
+	newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, userID, amount)
+	if err != nil {
+		return err
+	}
+	result.NewBalance = &newBalance
+	result.BalanceOverdrafted = !sufficient
+	return nil
+}
+
+func debitProtectedUsageBalance(ctx context.Context, tx *sql.Tx, userID int64, balance, held, amount decimal.Decimal, result *service.UsageBillingApplyResult) error {
+	paid := decimal.Min(amount, decimal.Max(decimal.Zero, balance.Sub(held)))
+	var updated float64
+	if err := tx.QueryRowContext(ctx, `UPDATE users SET balance=balance-$2, updated_at=NOW() WHERE id=$1 RETURNING balance`, userID, paid).Scan(&updated); err != nil {
+		return err
+	}
+	debit := paid.InexactFloat64()
+	result.NewBalance = &updated
+	result.SharedWalletDebit = &debit
+	return nil
+}
+
 func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (float64, bool, error) {
 	var newBalance float64
 	err := tx.QueryRowContext(ctx, `
@@ -292,8 +339,18 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
+	available, held, err := workspace.ProjectWalletFunds(ctx, tx, cmd.UserID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if held.IsPositive() && available.Sub(held).LessThan(decimal.NewFromFloat(cmd.HoldAmount)) {
+		return nil, service.ErrInsufficientBalance
+	}
 	var balance, frozen float64
-	err := tx.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		UPDATE users
 		SET balance = balance - $1,
 			frozen_balance = COALESCE(frozen_balance, 0) + $1,

@@ -99,6 +99,34 @@ func (_c *APIKeyCreate) SetNillableGroupID(v *int64) *APIKeyCreate {
 	return _c
 }
 
+// SetProjectWorkspaceID sets the "project_workspace_id" field.
+func (_c *APIKeyCreate) SetProjectWorkspaceID(v int64) *APIKeyCreate {
+	_c.mutation.SetProjectWorkspaceID(v)
+	return _c
+}
+
+// SetNillableProjectWorkspaceID sets the "project_workspace_id" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableProjectWorkspaceID(v *int64) *APIKeyCreate {
+	if v != nil {
+		_c.SetProjectWorkspaceID(*v)
+	}
+	return _c
+}
+
+// SetProjectBillingMode sets the "project_billing_mode" field.
+func (_c *APIKeyCreate) SetProjectBillingMode(v string) *APIKeyCreate {
+	_c.mutation.SetProjectBillingMode(v)
+	return _c
+}
+
+// SetNillableProjectBillingMode sets the "project_billing_mode" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableProjectBillingMode(v *string) *APIKeyCreate {
+	if v != nil {
+		_c.SetProjectBillingMode(*v)
+	}
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *APIKeyCreate) SetStatus(v string) *APIKeyCreate {
 	_c.mutation.SetStatus(v)
@@ -383,6 +411,10 @@ func (_c *APIKeyCreate) defaults() error {
 		v := apikey.DefaultUpdatedAt()
 		_c.mutation.SetUpdatedAt(v)
 	}
+	if _, ok := _c.mutation.ProjectBillingMode(); !ok {
+		v := apikey.DefaultProjectBillingMode
+		_c.mutation.SetProjectBillingMode(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := apikey.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -448,6 +480,9 @@ func (_c *APIKeyCreate) check() error {
 		if err := apikey.NameValidator(v); err != nil {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`ent: validator failed for field "APIKey.name": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.ProjectBillingMode(); !ok {
+		return &ValidationError{Name: "project_billing_mode", err: errors.New(`ent: missing required field "APIKey.project_billing_mode"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "APIKey.status"`)}
@@ -530,6 +565,14 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
 		_node.Name = value
+	}
+	if value, ok := _c.mutation.ProjectWorkspaceID(); ok {
+		_spec.SetField(apikey.FieldProjectWorkspaceID, field.TypeInt64, value)
+		_node.ProjectWorkspaceID = &value
+	}
+	if value, ok := _c.mutation.ProjectBillingMode(); ok {
+		_spec.SetField(apikey.FieldProjectBillingMode, field.TypeString, value)
+		_node.ProjectBillingMode = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(apikey.FieldStatus, field.TypeString, value)
@@ -778,6 +821,42 @@ func (u *APIKeyUpsert) UpdateGroupID() *APIKeyUpsert {
 // ClearGroupID clears the value of the "group_id" field.
 func (u *APIKeyUpsert) ClearGroupID() *APIKeyUpsert {
 	u.SetNull(apikey.FieldGroupID)
+	return u
+}
+
+// SetProjectWorkspaceID sets the "project_workspace_id" field.
+func (u *APIKeyUpsert) SetProjectWorkspaceID(v int64) *APIKeyUpsert {
+	u.Set(apikey.FieldProjectWorkspaceID, v)
+	return u
+}
+
+// UpdateProjectWorkspaceID sets the "project_workspace_id" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateProjectWorkspaceID() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldProjectWorkspaceID)
+	return u
+}
+
+// AddProjectWorkspaceID adds v to the "project_workspace_id" field.
+func (u *APIKeyUpsert) AddProjectWorkspaceID(v int64) *APIKeyUpsert {
+	u.Add(apikey.FieldProjectWorkspaceID, v)
+	return u
+}
+
+// ClearProjectWorkspaceID clears the value of the "project_workspace_id" field.
+func (u *APIKeyUpsert) ClearProjectWorkspaceID() *APIKeyUpsert {
+	u.SetNull(apikey.FieldProjectWorkspaceID)
+	return u
+}
+
+// SetProjectBillingMode sets the "project_billing_mode" field.
+func (u *APIKeyUpsert) SetProjectBillingMode(v string) *APIKeyUpsert {
+	u.Set(apikey.FieldProjectBillingMode, v)
+	return u
+}
+
+// UpdateProjectBillingMode sets the "project_billing_mode" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateProjectBillingMode() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldProjectBillingMode)
 	return u
 }
 
@@ -1203,6 +1282,48 @@ func (u *APIKeyUpsertOne) UpdateGroupID() *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) ClearGroupID() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearGroupID()
+	})
+}
+
+// SetProjectWorkspaceID sets the "project_workspace_id" field.
+func (u *APIKeyUpsertOne) SetProjectWorkspaceID(v int64) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetProjectWorkspaceID(v)
+	})
+}
+
+// AddProjectWorkspaceID adds v to the "project_workspace_id" field.
+func (u *APIKeyUpsertOne) AddProjectWorkspaceID(v int64) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.AddProjectWorkspaceID(v)
+	})
+}
+
+// UpdateProjectWorkspaceID sets the "project_workspace_id" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateProjectWorkspaceID() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateProjectWorkspaceID()
+	})
+}
+
+// ClearProjectWorkspaceID clears the value of the "project_workspace_id" field.
+func (u *APIKeyUpsertOne) ClearProjectWorkspaceID() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearProjectWorkspaceID()
+	})
+}
+
+// SetProjectBillingMode sets the "project_billing_mode" field.
+func (u *APIKeyUpsertOne) SetProjectBillingMode(v string) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetProjectBillingMode(v)
+	})
+}
+
+// UpdateProjectBillingMode sets the "project_billing_mode" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateProjectBillingMode() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateProjectBillingMode()
 	})
 }
 
@@ -1841,6 +1962,48 @@ func (u *APIKeyUpsertBulk) UpdateGroupID() *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) ClearGroupID() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearGroupID()
+	})
+}
+
+// SetProjectWorkspaceID sets the "project_workspace_id" field.
+func (u *APIKeyUpsertBulk) SetProjectWorkspaceID(v int64) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetProjectWorkspaceID(v)
+	})
+}
+
+// AddProjectWorkspaceID adds v to the "project_workspace_id" field.
+func (u *APIKeyUpsertBulk) AddProjectWorkspaceID(v int64) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.AddProjectWorkspaceID(v)
+	})
+}
+
+// UpdateProjectWorkspaceID sets the "project_workspace_id" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateProjectWorkspaceID() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateProjectWorkspaceID()
+	})
+}
+
+// ClearProjectWorkspaceID clears the value of the "project_workspace_id" field.
+func (u *APIKeyUpsertBulk) ClearProjectWorkspaceID() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearProjectWorkspaceID()
+	})
+}
+
+// SetProjectBillingMode sets the "project_billing_mode" field.
+func (u *APIKeyUpsertBulk) SetProjectBillingMode(v string) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetProjectBillingMode(v)
+	})
+}
+
+// UpdateProjectBillingMode sets the "project_billing_mode" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateProjectBillingMode() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateProjectBillingMode()
 	})
 }
 

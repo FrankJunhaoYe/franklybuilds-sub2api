@@ -239,9 +239,9 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*service
 }
 
 func (r *userRepository) HasWorkspaceMembership(ctx context.Context, userID int64) (bool, error) {
-	// Membership still identifies a managed child account after suspension or deletion.
+	// Only legacy managed accounts lose ordinary site access, including after removal.
 	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx,
-		"SELECT EXISTS (SELECT 1 FROM research_members WHERE user_id = $1)", userID)
+		"SELECT EXISTS (SELECT 1 FROM research_members WHERE user_id = $1 AND legacy_managed)", userID)
 	if err != nil {
 		return false, err
 	}

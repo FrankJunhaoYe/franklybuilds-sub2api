@@ -8,7 +8,7 @@ import (
 
 var ErrWorkspaceMemberSiteAccount = infraerrors.Forbidden(
 	"WORKSPACE_MEMBER_SITE_ACCOUNT",
-	"课题组成员请使用成员登录入口",
+	"项目组旧子账户请使用成员登录入口",
 )
 
 type workspaceMembershipReader interface {

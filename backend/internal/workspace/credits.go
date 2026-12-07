@@ -30,6 +30,16 @@ func refreshGrants(ctx context.Context, tx *sql.Tx, id int64, p periods) error {
 }
 
 func projectCommitted(ctx context.Context, tx *sql.Tx, id int64, p periods) (float64, error) {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE research_grant_allocations a
+		SET reclaimed=greatest(a.reclaimed,a.amount-a.spent-(`+projectAllocationHolds+`))
+		FROM research_grant_rules r
+		WHERE r.id=a.rule_id AND r.workspace_id=$1 AND a.reclaim_pending
+			AND a.period_start >= $2::date AND a.period_start < $2::date+interval '1 month'
+			AND a.amount>a.spent+a.reclaimed
+	`, id, p.month); err != nil {
+		return 0, err
+	}
 	var committed float64
 	err := tx.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(a.amount - a.reclaimed), 0)
@@ -39,6 +49,12 @@ func projectCommitted(ctx context.Context, tx *sql.Tx, id int64, p periods) (flo
 	`, id, p.month).Scan(&committed)
 	return committed, err
 }
+
+const projectAllocationHolds = `
+	SELECT COALESCE(SUM(h.amount),0) FROM project_reservation_grants h
+	JOIN project_reservations p ON p.id=h.reservation_id
+	WHERE h.allocation_id=a.id AND p.expires_at>clock_timestamp()
+`
 
 func (s *Store) Grant(ctx context.Context, ownerID, id int64, in GrantInput) error {
 	return s.mutate(ctx, func(tx *sql.Tx) error {
@@ -94,7 +110,8 @@ func (s *Store) Reclaim(ctx context.Context, ownerID, id, allocationID int64) er
 		}
 		p := currentPeriods()
 		result, err := tx.ExecContext(ctx, `
-			UPDATE research_grant_allocations a SET reclaimed = a.amount - a.spent
+			UPDATE research_grant_allocations a
+			SET reclaimed=greatest(a.reclaimed,a.amount-a.spent-(`+projectAllocationHolds+`)),reclaim_pending=TRUE
 			FROM research_grant_rules r
 			WHERE a.id = $1 AND a.rule_id = r.id AND r.workspace_id = $2
 				AND a.period_start >= $3::date AND a.period_start < $3::date + INTERVAL '1 month'
@@ -118,8 +135,9 @@ func (s *Store) CancelRule(ctx context.Context, ownerID, id, ruleID int64) error
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `
-			UPDATE research_grant_allocations SET reclaimed = amount - spent
-			WHERE rule_id = $1 AND period_start > $2::date
+			UPDATE research_grant_allocations a
+			SET reclaimed=greatest(a.reclaimed,a.amount-a.spent-(`+projectAllocationHolds+`)),reclaim_pending=TRUE
+			WHERE rule_id=$1 AND period_start>$2::date
 		`, ruleID, p.day)
 		return err
 	})
@@ -141,7 +159,7 @@ func memberWorkspace(ctx context.Context, tx *sql.Tx, userID int64) (int64, erro
 	var id int64
 	err := tx.QueryRowContext(ctx, `
 		SELECT w.id FROM research_members m JOIN research_workspaces w ON w.id = m.workspace_id
-		WHERE m.user_id = $1 FOR UPDATE OF w
+		WHERE m.user_id=$1 AND m.legacy_managed FOR UPDATE OF w
 	`, userID).Scan(&id)
 	return id, err
 }
@@ -149,12 +167,13 @@ func memberWorkspace(ctx context.Context, tx *sql.Tx, userID int64) (int64, erro
 const allowanceQuery = `
 	SELECT m.user_id, m.name, u.deleted_at IS NULL AND u.status = 'active' AND m.active
 			AND owner.deleted_at IS NULL AND owner.status = 'active',
-		m.base_limit, m.weekly_limit, m.monthly_limit, x.week_used, x.month_used,
+		m.legacy_managed, m.base_limit, m.weekly_limit, m.monthly_limit, x.week_used, x.month_used,
 		CASE WHEN m.deleted_at IS NULL THEN greatest(m.base_limit-x.month_base,0) ELSE 0 END,
 		COALESCE((
 			SELECT SUM(a.amount-a.spent-a.reclaimed) FROM research_grant_rules r
 			JOIN research_grant_allocations a ON a.rule_id = r.id
-			WHERE r.user_id = m.user_id AND a.period_start BETWEEN $5::date AND $6::date
+			WHERE r.workspace_id=m.workspace_id AND r.user_id=m.user_id
+				AND NOT a.reclaim_pending AND a.period_start BETWEEN $5::date AND $6::date
 		),0),
 		CASE WHEN m.weekly_limit > 0 THEN greatest(m.weekly_limit-x.week_used,0) ELSE w.monthly_budget END,
 		CASE WHEN m.monthly_limit > 0 THEN greatest(m.monthly_limit-x.month_used,0) ELSE w.monthly_budget END,
@@ -169,7 +188,7 @@ const allowanceQuery = `
 		SELECT COALESCE(SUM(base_charged) FILTER (WHERE created_at >= $3),0) AS month_base,
 			COALESCE(SUM(base_charged+project_charged) FILTER (WHERE created_at >= $3),0) AS month_used,
 			COALESCE(SUM(base_charged+project_charged) FILTER (WHERE created_at >= $4),0) AS week_used
-		FROM research_charges WHERE user_id = m.user_id AND created_at >= least($3,$4)
+		FROM research_charges WHERE workspace_id=m.workspace_id AND user_id=m.user_id AND created_at >= least($3,$4)
 	) x
 	WHERE m.workspace_id = $1 AND ($2 = 0 OR m.user_id = $2)
 `
@@ -179,9 +198,9 @@ type scanner interface{ Scan(...any) error }
 func scanAllowance(row scanner) (Member, Allowance, error) {
 	var m Member
 	var a Allowance
-	err := row.Scan(&m.ID, &m.Name, &m.Active, &m.BaseLimit, &m.WeeklyLimit, &m.MonthlyLimit,
+	err := row.Scan(&m.ID, &m.Name, &m.Active, &m.LegacyManaged, &m.BaseLimit, &m.WeeklyLimit, &m.MonthlyLimit,
 		&m.WeekUsed, &m.MonthUsed, &a.Base, &a.Project, &a.Weekly, &a.Monthly, &a.Pool, &a.Wallet)
-	if err == nil {
+	if err == nil && m.LegacyManaged {
 		m.LoginCode = loginCode(m.ID)
 	}
 	a.Active = m.Active
@@ -271,7 +290,7 @@ func readReservations(ctx context.Context, tx *sql.Tx, ownerID, workspaceID, use
 			COALESCE(SUM(r.amount) FILTER (WHERE w.id = $2),0),
 			COALESCE(SUM(r.amount),0)
 		FROM research_reservations r
-		JOIN research_members m ON m.user_id = r.user_id
+		JOIN research_members m ON m.user_id = r.user_id AND m.legacy_managed
 		JOIN research_workspaces w ON w.id = m.workspace_id
 		WHERE w.owner_id = $1 AND r.id <> $4 AND r.expires_at > $5
 	`, ownerID, workspaceID, userID, excludedID, now).Scan(&out.member, &out.pool, &out.wallet)
@@ -306,6 +325,9 @@ func (s *Store) ReserveInflightBalance(ctx context.Context, userID int64, reques
 		}
 		holds, err := readReservations(ctx, tx, ownerID, id, userID, "", p.now)
 		if err != nil {
+			return err
+		}
+		if err := addProjectHoldsToLegacy(ctx, tx, ownerID, id, p.monthAt, &holds); err != nil {
 			return err
 		}
 		pending = holds.member
@@ -380,6 +402,9 @@ func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, bool, er
 	if err != nil {
 		return 0, false, err
 	}
+	if err := addProjectHoldsToLegacy(ctx, tx, ownerID, id, p.monthAt, &holds); err != nil {
+		return 0, false, err
+	}
 	quoted := decimal.NewFromFloat(charge.Amount)
 	debit := decimal.Min(quoted, allowance.availableAfterReservations(holds))
 	if debit.IsPositive() {
@@ -398,11 +423,12 @@ func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, bool, er
 						ORDER BY a.period_start,a.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
 					),0) AS earlier
 				FROM research_grant_allocations a JOIN research_grant_rules r ON r.id = a.rule_id
-				WHERE r.user_id = $1 AND a.period_start BETWEEN $2::date AND $3::date AND a.amount > a.spent+a.reclaimed
+				WHERE r.user_id=$1 AND r.workspace_id=$5 AND a.period_start BETWEEN $2::date AND $3::date
+					AND NOT a.reclaim_pending AND a.amount>a.spent+a.reclaimed
 			)
 			UPDATE research_grant_allocations a SET spent = spent + least(r.available,$4::numeric-r.earlier)
 			FROM ranked r WHERE a.id = r.id AND r.earlier < $4::numeric
-		`, charge.UserID, p.month, p.day, project)
+		`, charge.UserID, p.month, p.day, project, id)
 		if err != nil {
 			return 0, false, err
 		}

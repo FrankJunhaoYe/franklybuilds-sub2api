@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
@@ -12,8 +13,9 @@ import (
 )
 
 type WorkspaceHandler struct {
-	store *workspace.Store
-	keys  *service.APIKeyService
+	store                 *workspace.Store
+	keys                  *service.APIKeyService
+	sendProjectInvitation func(context.Context, string, string, string) error
 }
 
 func NewWorkspaceHandler(store *workspace.Store, keys *service.APIKeyService) *WorkspaceHandler {
@@ -23,9 +25,16 @@ func NewWorkspaceHandler(store *workspace.Store, keys *service.APIKeyService) *W
 // The caller's JWT supplies the owner. No endpoint accepts an owner ID.
 func (h *WorkspaceHandler) Register(group *gin.RouterGroup) {
 	group.GET("", h.list)
+	group.GET("/me", h.myProject)
+	group.GET("/me/usage", h.myProjectUsage)
+	group.DELETE("/me", h.leaveProject)
+	group.POST("/invitations/:inviteID/accept", h.acceptProjectInvitation)
+	group.POST("/invitations/:inviteID/resend", h.resendProjectInvitation)
 	group.GET("/:workspaceID", h.overview(false))
 	group.GET("/:workspaceID/usage", h.usage(false))
-	group.POST("/:workspaceID/members", h.saveMember)
+	group.GET("/:workspaceID/invitations", h.listProjectInvitations)
+	group.POST("/:workspaceID/invitations", h.createProjectInvitation)
+	group.DELETE("/:workspaceID/invitations/:inviteID", h.revokeProjectInvitation)
 	group.PUT("/:workspaceID/members/:memberID", h.saveMember)
 	group.PUT("/:workspaceID/members/:memberID/status", h.setStatus)
 	group.DELETE("/:workspaceID/members/:memberID", h.deleteMember(false))
@@ -45,6 +54,8 @@ func (h *WorkspaceHandler) RegisterAdmin(group *gin.RouterGroup) {
 	group.GET("/groups", h.groups)
 	group.GET("/:workspaceID", h.overview(true))
 	group.GET("/:workspaceID/usage", h.usage(true))
+	group.GET("/:workspaceID/rates", h.getProjectRates)
+	group.PUT("/:workspaceID/rates", h.setProjectRates)
 	group.DELETE("/:workspaceID", h.deleteWorkspace)
 	group.DELETE("/:workspaceID/members/:memberID", h.deleteMember(true))
 }
@@ -52,7 +63,7 @@ func (h *WorkspaceHandler) RegisterAdmin(group *gin.RouterGroup) {
 func (h *WorkspaceHandler) requireAdmin(c *gin.Context) {
 	role, _ := middleware.GetUserRoleFromContext(c)
 	if role != service.RoleAdmin || c.GetString("auth_method") != service.AuditAuthMethodJWT {
-		response.Forbidden(c, "仅通过账号登录的站点管理员可管理课题组")
+		response.Forbidden(c, "仅通过账号登录的站点管理员可管理项目组")
 		c.Abort()
 		return
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/workspace"
 )
 
 type User struct {
@@ -54,6 +55,8 @@ type AdminUser struct {
 }
 
 type APIKey struct {
+	BillingMode string     `json:"billing_mode"`
+	WorkspaceID *int64     `json:"workspace_id"`
 	ID          int64      `json:"id"`
 	UserID      int64      `json:"user_id"`
 	Key         string     `json:"key"`
@@ -606,12 +609,13 @@ type BatchUpdateRedeemCodesRequest struct {
 
 // UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段）。
 type UsageLog struct {
-	ID        int64  `json:"id"`
-	UserID    int64  `json:"user_id"`
-	APIKeyID  int64  `json:"api_key_id"`
-	AccountID int64  `json:"account_id"`
-	RequestID string `json:"request_id"`
-	Model     string `json:"model"`
+	ProjectPayment *workspace.ProjectPayment `json:"project_payment,omitempty"`
+	ID             int64                     `json:"id"`
+	UserID         int64                     `json:"user_id"`
+	APIKeyID       int64                     `json:"api_key_id"`
+	AccountID      int64                     `json:"account_id"`
+	RequestID      string                    `json:"request_id"`
+	Model          string                    `json:"model"`
 	// ResponseModel is the final model that actually answered the request. It is
 	// only populated for regular users when the record's channel enables
 	// features_config.expose_response_model and it differs from Model. The

@@ -73,7 +73,19 @@ func NewUsageHandler(
 // userUsageLogs 将使用记录转换为普通用户 DTO。对于所属渠道开启了
 // "向用户显示实际响应模型"的记录，额外填充 response_model。
 // 渠道开关一次性从渠道内存缓存中批量读取，不产生额外数据库查询。
-func (h *UsageHandler) userUsageLogs(c *gin.Context, records []service.UsageLog) []dto.UsageLog {
+func (h *UsageHandler) userUsageLogs(c *gin.Context, records []service.UsageLog) ([]dto.UsageLog, error) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		return nil, service.ErrInvalidToken
+	}
+	ids := make([]int64, 0, len(records))
+	for i := range records {
+		ids = append(ids, records[i].ID)
+	}
+	payments, err := h.apiKeyService.OwnProjectPayments(c.Request.Context(), subject.UserID, ids)
+	if err != nil {
+		return nil, err
+	}
 	var exposed map[int64]bool
 	if h.channelService != nil && len(records) > 0 {
 		seen := make(map[int64]struct{}, 2)
@@ -96,12 +108,15 @@ func (h *UsageHandler) userUsageLogs(c *gin.Context, records []service.UsageLog)
 	out := make([]dto.UsageLog, 0, len(records))
 	for i := range records {
 		item := dto.UsageLogFromService(&records[i]).Localized(acceptLanguage)
+		if payment, ok := payments[records[i].ID]; ok {
+			item.ProjectPayment = &payment
+		}
 		if records[i].ChannelID != nil && exposed[*records[i].ChannelID] {
 			item.ApplyResponseModel(&records[i])
 		}
 		out = append(out, *item)
 	}
-	return out
+	return out, nil
 }
 
 func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) (*userUsageFilters, bool) {
@@ -289,7 +304,12 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
-	response.Paginated(c, h.userUsageLogs(c, records), result.Total, page, pageSize)
+	items, err := h.userUsageLogs(c, records)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Paginated(c, items, result.Total, page, pageSize)
 }
 
 // ListErrors handles listing the current user's failed requests (redacted).
@@ -433,7 +453,12 @@ func (h *UsageHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, &h.userUsageLogs(c, []service.UsageLog{*record})[0])
+	items, err := h.userUsageLogs(c, []service.UsageLog{*record})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, &items[0])
 }
 
 // Stats handles getting usage statistics

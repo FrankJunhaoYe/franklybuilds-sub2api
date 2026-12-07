@@ -648,7 +648,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	currentSubscription := subscription
 	var fallbackGroupID *int64
 	if apiKey.Group != nil {
-		fallbackGroupID = apiKey.Group.FallbackGroupIDOnInvalidRequest
+		if !apiKey.IsProjectKey() {
+			fallbackGroupID = apiKey.Group.FallbackGroupIDOnInvalidRequest
+		}
 	}
 	fallbackUsed := false
 
@@ -2099,7 +2101,15 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 	}
 
 	mode, plan, balance := "unrestricted", "钱包余额", latestUser.Balance
-	if apiKey.User.IsWorkspaceMember() {
+	if apiKey.IsProjectKey() {
+		available, err := h.apiKeyService.ProjectAvailable(ctx, apiKey)
+		if err != nil {
+			status, code, message, _ := billingErrorDetails(err)
+			h.errorResponse(c, status, code, message)
+			return
+		}
+		mode, plan, balance = apiKey.BillingMode(), "项目组额度", available
+	} else if apiKey.User.IsWorkspaceMember() {
 		allowance, err := h.apiKeyService.WorkspaceAllowance(ctx, apiKey)
 		if err != nil {
 			status, code, message, _ := billingErrorDetails(err)

@@ -75,11 +75,12 @@ const (
 // 若编辑 Key 时无条件整行回写，并发累计的配额与限流计数就会被旧快照覆盖。
 // 因此调用方必须显式声明要改的列。
 type APIKeyUpdateFields struct {
-	Name      bool
-	Status    bool
-	Quota     bool
-	GroupID   bool
-	ExpiresAt bool
+	Name           bool
+	Status         bool
+	Quota          bool
+	GroupID        bool
+	ProjectBilling bool
+	ExpiresAt      bool
 	// QuotaUsed 仅供"重置配额用量"路径声明；常规计费走 IncrementQuotaUsed。
 	QuotaUsed bool
 	// RateLimits 覆盖 rate_limit_5h / _1d / _7d 三个阈值。
@@ -225,6 +226,8 @@ type APIKeyAuthCacheInvalidator interface {
 
 // CreateAPIKeyRequest 创建API Key请求
 type CreateAPIKeyRequest struct {
+	BillingMode string
+	WorkspaceID *int64
 	Name        string   `json:"name"`
 	GroupID     *int64   `json:"group_id"`
 	CustomKey   *string  `json:"custom_key"`   // 可选的自定义key
@@ -243,6 +246,8 @@ type CreateAPIKeyRequest struct {
 
 // UpdateAPIKeyRequest 更新API Key请求
 type UpdateAPIKeyRequest struct {
+	BillingMode *string
+	WorkspaceID *int64
 	Name        *string   `json:"name"`
 	GroupID     *int64    `json:"group_id"`
 	Status      *string   `json:"status"`
@@ -526,11 +531,15 @@ func (s *APIKeyService) create(ctx context.Context, userID, workspaceID int64, r
 		}
 	}
 
+	mode, projectID, err := s.resolveProjectKeyConfig(ctx, userID, req.BillingMode, req.WorkspaceID, req.GroupID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
 	if workspaceID > 0 {
 		if err := s.checkWorkspaceMemberKeyGroup(ctx, workspaceID, req.GroupID); err != nil {
 			return nil, err
 		}
-	} else {
+	} else if projectID == nil {
 		user, err := s.userRepo.GetByID(ctx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("get user: %w", err)
@@ -592,18 +601,20 @@ func (s *APIKeyService) create(ctx context.Context, userID, workspaceID int64, r
 
 	// 创建API Key记录
 	apiKey := &APIKey{
-		UserID:      userID,
-		Key:         key,
-		Name:        html.EscapeString(req.Name),
-		GroupID:     req.GroupID,
-		Status:      StatusActive,
-		IPWhitelist: req.IPWhitelist,
-		IPBlacklist: req.IPBlacklist,
-		Quota:       req.Quota,
-		QuotaUsed:   0,
-		RateLimit5h: req.RateLimit5h,
-		RateLimit1d: req.RateLimit1d,
-		RateLimit7d: req.RateLimit7d,
+		UserID:             userID,
+		Key:                key,
+		Name:               html.EscapeString(req.Name),
+		GroupID:            req.GroupID,
+		ProjectWorkspaceID: projectID,
+		ProjectBillingMode: mode,
+		Status:             StatusActive,
+		IPWhitelist:        req.IPWhitelist,
+		IPBlacklist:        req.IPBlacklist,
+		Quota:              req.Quota,
+		QuotaUsed:          0,
+		RateLimit5h:        req.RateLimit5h,
+		RateLimit1d:        req.RateLimit1d,
+		RateLimit7d:        req.RateLimit7d,
 	}
 
 	// Set expiration time if specified
@@ -869,8 +880,44 @@ func (s *APIKeyService) update(ctx context.Context, id, userID, workspaceID int6
 		fields.Name = true
 	}
 
+	mode, projectID := apiKey.BillingMode(), apiKey.ProjectWorkspaceID
+	if req.BillingMode != nil {
+		mode = *req.BillingMode
+	}
+	if req.WorkspaceID != nil {
+		projectID = req.WorkspaceID
+	}
+	if req.BillingMode != nil && mode == "personal" {
+		projectID = nil
+	}
+	if req.BillingMode != nil || req.WorkspaceID != nil || (req.GroupID != nil && apiKey.IsProjectKey()) {
+		groupID := apiKey.GroupID
+		if req.GroupID != nil {
+			groupID = req.GroupID
+		}
+		mode, projectID, err = s.resolveProjectKeyConfig(ctx, userID, mode, projectID, groupID, workspaceID)
+		if err != nil {
+			return nil, err
+		}
+		if projectID == nil && req.GroupID == nil && groupID != nil {
+			user, err := s.userRepo.GetByID(ctx, userID)
+			if err != nil {
+				return nil, err
+			}
+			group, err := s.groupRepo.GetByID(ctx, *groupID)
+			if err != nil {
+				return nil, err
+			}
+			if !s.canUserBindGroup(ctx, user, group) {
+				return nil, ErrGroupNotAllowed
+			}
+		}
+		apiKey.ProjectBillingMode, apiKey.ProjectWorkspaceID = mode, projectID
+		fields.ProjectBilling = true
+	}
+
 	if req.GroupID != nil {
-		if workspaceID == 0 {
+		if workspaceID == 0 && projectID == nil {
 			user, err := s.userRepo.GetByID(ctx, userID)
 			if err != nil {
 				return nil, fmt.Errorf("get user: %w", err)

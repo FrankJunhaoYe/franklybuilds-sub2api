@@ -139,7 +139,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
-		managed := apiKey.User.IsWorkspaceMember()
+		managed := apiKey.UsesWorkspaceBilling()
 		if managed {
 			path := strings.TrimPrefix(c.FullPath(), "/antigravity")
 			readOnly := c.Request.Method == http.MethodGet && (path == "/v1beta/models" || path == "/v1beta/models/:model")
@@ -147,11 +147,16 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				abortWithGoogleError(c, 403, service.ErrWorkspaceEndpoint.Message)
 				return
 			}
-			if err := apiKeyService.CheckWorkspaceKey(c.Request.Context(), apiKey, readOnly); err != nil {
+			pricingCtx, err := apiKeyService.WithProjectPricing(c.Request.Context(), apiKey)
+			if err == nil && !apiKey.IsProjectKey() {
+				err = apiKeyService.CheckWorkspaceKey(pricingCtx, apiKey, readOnly)
+			}
+			if err != nil {
 				status, detail := infraerrors.ToHTTP(err)
 				abortWithGoogleError(c, status, detail.Message)
 				return
 			}
+			c.Request = c.Request.WithContext(pricingCtx)
 		}
 
 		// 简易模式：跳过余额和订阅检查

@@ -764,6 +764,10 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 		if err := s.checkSubscriptionEligibility(ctx, user.ID, group, subscription); err != nil {
 			return err
 		}
+	} else if apiKey.IsProjectKey() {
+		if _, _, ok := ProjectPricingFromContext(ctx); !ok {
+			return ErrBillingServiceUnavailable
+		}
 	} else if user.IsWorkspaceMember() {
 		if s.workspaces == nil || apiKey == nil {
 			return ErrBillingServiceUnavailable
@@ -818,18 +822,30 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		return nil, nil
 	}
 	subscriptionBill := group != nil && group.IsSubscriptionType() && subscription != nil
+	var res *InflightReservation
+	var err error
 	if !subscriptionBill {
 		balance, err := s.GetUserBalance(ctx, user.ID)
 		if err != nil {
 			return nil, ErrBillingServiceUnavailable.WithCause(err)
 		}
+		balance, err = s.balanceAfterProjectHolds(ctx, user.ID, balance)
+		if err != nil {
+			return nil, err
+		}
 		if balance < amount {
 			return nil, ErrInsufficientBalance
 		}
+		res, err = s.reserveOrdinaryProjectWallet(ctx, user, amount, false, false)
+		if err != nil {
+			return nil, err
+		}
 	}
-	res, err := s.reserveInflight(ctx, user, group, subscription, amount, false, false)
-	if err != nil {
-		return nil, err
+	if res == nil {
+		res, err = s.reserveInflight(ctx, user, group, subscription, amount, false, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var subscriptionPending, apiKeyPending float64
 	if subscriptionBill && (group.HasDailyLimit() || group.HasWeeklyLimit() || group.HasMonthlyLimit()) {
@@ -1048,11 +1064,29 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userI
 		s.circuitBreaker.OnSuccess()
 	}
 
+	balance, err = s.balanceAfterProjectHolds(ctx, userID, balance)
+	if err != nil {
+		return err
+	}
 	if s.balanceBelowEligibilityThreshold(balance) {
 		return ErrInsufficientBalance
 	}
 
 	return nil
+}
+
+func (s *BillingCacheService) balanceAfterProjectHolds(ctx context.Context, userID int64, cached float64) (float64, error) {
+	if s.workspaces == nil {
+		return cached, nil
+	}
+	available, held, err := s.workspaces.AvailableOrdinaryBalance(ctx, userID)
+	if err != nil {
+		return 0, workspaceBillingError(err)
+	}
+	if held {
+		return available, nil
+	}
+	return cached, nil
 }
 
 // checkSubscriptionEligibility 检查订阅模式资格

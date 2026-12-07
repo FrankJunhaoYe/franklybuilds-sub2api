@@ -73,8 +73,10 @@ type InflightReservation struct {
 	amount    float64
 	ttl       time.Duration
 	// scopes 是同一金额在订阅 / API Key 维度登记的预留（与余额维度共用 requestID），不续期。
-	scopeCache InflightScopeReservationCache
-	scopes     []string
+	projectPricing      workspace.ProjectPricing
+	sharedProjectWallet bool
+	scopeCache          InflightScopeReservationCache
+	scopes              []string
 
 	refs        atomic.Int64
 	releaseOnce sync.Once
@@ -256,6 +258,90 @@ func (s *BillingCacheService) ReserveInflightBalance(ctx context.Context, user *
 // 仅当 Redis 明确判定 缓存余额 - 在途合计 < estimate（且已有在途请求）时返回 ErrInsufficientBalance。
 func (s *BillingCacheService) ReserveInflight(ctx context.Context, user *User, group *Group, subscription *UserSubscription, estimate float64) (*InflightReservation, error) {
 	return s.reserveInflight(ctx, user, group, subscription, estimate, true, true)
+}
+
+var ErrUnpricedProjectRequest = workspace.ErrUnpriced
+
+type projectInflightReservations struct{ store *workspace.Store }
+
+func (r projectInflightReservations) ReserveInflightBalance(context.Context, int64, string, float64, float64, time.Duration) (bool, float64, error) {
+	return false, 0, ErrBillingServiceUnavailable
+}
+
+func (r projectInflightReservations) ReleaseInflightBalance(ctx context.Context, userID int64, id string) error {
+	return r.store.ReleaseProject(ctx, userID, id)
+}
+
+func (r projectInflightReservations) RenewInflightBalance(ctx context.Context, userID int64, id string, ttl time.Duration) (bool, error) {
+	return r.store.RenewProject(ctx, userID, id, ttl)
+}
+
+type projectPersonalWalletReservations struct{ projectInflightReservations }
+
+func (r projectPersonalWalletReservations) ReleaseInflightBalance(ctx context.Context, userID int64, id string) error {
+	return r.store.ReleaseProjectWalletPersonal(ctx, userID, id)
+}
+
+func (r projectPersonalWalletReservations) RenewInflightBalance(ctx context.Context, userID int64, id string, ttl time.Duration) (bool, error) {
+	return r.store.RenewProjectWalletPersonal(ctx, userID, id, ttl)
+}
+
+func (s *BillingCacheService) ReserveKeyInflight(ctx context.Context, key *APIKey, subscription *UserSubscription, estimate float64) (*InflightReservation, error) {
+	if !key.IsProjectKey() {
+		if subscription == nil {
+			reservation, err := s.reserveOrdinaryProjectWallet(ctx, key.User, estimate, true, true)
+			if err != nil || reservation != nil {
+				return reservation, err
+			}
+		}
+		return s.ReserveInflight(ctx, key.User, key.Group, subscription, estimate)
+	}
+	if s.workspaces == nil {
+		return nil, ErrBillingServiceUnavailable
+	}
+	id := uuid.NewString()
+	ttl := defaultInflightReservationTTL
+	if err := s.workspaces.ReserveProject(ctx, key.projectKey(), id, estimate, ttl); err != nil {
+		return nil, workspaceBillingError(err)
+	}
+	cache := projectInflightReservations{store: s.workspaces}
+	rate, at, _ := ProjectPricingFromContext(ctx)
+	reservation := &InflightReservation{cache: cache, userID: key.UserID, requestID: id, amount: estimate, ttl: ttl, projectPricing: workspace.ProjectPricing{Multiplier: rate, At: at}}
+	reservation.refs.Store(1)
+	reservation.startRenewal(cache)
+	return reservation, nil
+}
+
+func (s *BillingCacheService) reserveOrdinaryProjectWallet(ctx context.Context, user *User, estimate float64, renew, capped bool) (*InflightReservation, error) {
+	if s.workspaces == nil || user == nil || user.IsWorkspaceMember() || estimate <= 0 || math.IsNaN(estimate) || math.IsInf(estimate, 0) {
+		return nil, nil
+	}
+	cfg, enabled := s.inflightReservationConfig()
+	if !enabled && capped {
+		return nil, nil
+	}
+	ttl := defaultInflightReservationTTL
+	if cfg.TTLSeconds > 0 {
+		ttl = time.Duration(cfg.TTLSeconds) * time.Second
+	}
+	if capped && cfg.MaxReservationUSD > 0 {
+		estimate = math.Min(estimate, cfg.MaxReservationUSD)
+	}
+	id := uuid.NewString()
+	managed, err := s.workspaces.ReserveProjectWalletPersonal(ctx, user.ID, id, estimate, ttl)
+	if err != nil {
+		return nil, workspaceBillingError(err)
+	}
+	if !managed {
+		return nil, nil
+	}
+	cache := projectPersonalWalletReservations{projectInflightReservations{store: s.workspaces}}
+	reservation := &InflightReservation{cache: cache, userID: user.ID, requestID: id, amount: estimate, ttl: ttl, sharedProjectWallet: true}
+	reservation.refs.Store(1)
+	if renew {
+		reservation.startRenewal(cache)
+	}
+	return reservation, nil
 }
 
 // inflightSubscriptionScope / inflightAPIKeyScope 是订阅 / API Key 维度在途预留的 scope 名。
@@ -526,6 +612,9 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, 
 		if d.userGroupRate != nil && apiKey.User != nil {
 			rate = d.userGroupRate(ctx, apiKey.User.ID, *apiKey.GroupID, rate)
 		}
+	}
+	if multiplier, at, ok := ProjectPricingFromContext(ctx); ok {
+		return computePeakAwareMultipliers(apiKey, multiplier, at)
 	}
 	return computePeakAwareMultipliers(apiKey, rate, timezone.Now())
 }

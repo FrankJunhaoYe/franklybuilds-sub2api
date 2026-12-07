@@ -32,6 +32,8 @@ func NewAPIKeyHandler(apiKeyService *service.APIKeyService) *APIKeyHandler {
 
 // CreateAPIKeyRequest represents the create API key request payload
 type CreateAPIKeyRequest struct {
+	BillingMode   string   `json:"billing_mode"`
+	WorkspaceID   *int64   `json:"workspace_id"`
 	Name          string   `json:"name" binding:"required"`
 	GroupID       *int64   `json:"group_id"`        // nullable
 	CustomKey     *string  `json:"custom_key"`      // 可选的自定义key
@@ -48,6 +50,8 @@ type CreateAPIKeyRequest struct {
 
 // UpdateAPIKeyRequest represents the update API key request payload
 type UpdateAPIKeyRequest struct {
+	BillingMode *string   `json:"billing_mode"`
+	WorkspaceID *int64    `json:"workspace_id"`
 	Name        string    `json:"name"`
 	GroupID     *int64    `json:"group_id"`
 	Status      string    `json:"status" binding:"omitempty,oneof=active inactive"`
@@ -211,6 +215,8 @@ func (req CreateAPIKeyRequest) serviceRequest() service.CreateAPIKeyRequest {
 	svcReq := service.CreateAPIKeyRequest{
 		Name:          req.Name,
 		GroupID:       req.GroupID,
+		BillingMode:   req.BillingMode,
+		WorkspaceID:   req.WorkspaceID,
 		CustomKey:     req.CustomKey,
 		IPWhitelist:   req.IPWhitelist,
 		IPBlacklist:   req.IPBlacklist,
@@ -287,6 +293,8 @@ func (req UpdateAPIKeyRequest) serviceRequest() (service.UpdateAPIKeyRequest, er
 		svcReq.Name = &req.Name
 	}
 	svcReq.GroupID = req.GroupID
+	svcReq.BillingMode = req.BillingMode
+	svcReq.WorkspaceID = req.WorkspaceID
 	if req.Status != "" {
 		svcReq.Status = &req.Status
 	}

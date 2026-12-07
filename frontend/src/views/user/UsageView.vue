@@ -679,6 +679,7 @@ const exportToCSV = async () => {
       appStore.showWarning(t('usage.noDataToExport'))
       return
     }
+    const hasProjectPayments = allLogs.some((log) => log.project_payment)
     const headers = [
       'Time',
       'API Key Name',
@@ -694,6 +695,7 @@ const exportToCSV = async () => {
       'Cache Creation Tokens',
       'Rate Multiplier',
       'Billed Cost',
+      ...(hasProjectPayments ? ['Project Paid', 'Personal Paid', 'Platform Covered'] : []),
       'Original Cost',
       'First Token (ms)',
       'Duration (ms)',
@@ -713,6 +715,11 @@ const exportToCSV = async () => {
       log.cache_creation_tokens,
       log.rate_multiplier,
       log.actual_cost.toFixed(8),
+      ...(hasProjectPayments ? [
+        log.project_payment?.project_paid.toFixed(8) ?? '',
+        log.project_payment?.personal_paid.toFixed(8) ?? '',
+        log.project_payment?.unfunded.toFixed(8) ?? ''
+      ] : []),
       log.total_cost.toFixed(8),
       log.first_token_ms ?? '',
       log.duration_ms ?? '',

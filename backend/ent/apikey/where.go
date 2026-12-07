@@ -90,6 +90,16 @@ func GroupID(v int64) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldGroupID, v))
 }
 
+// ProjectWorkspaceID applies equality check predicate on the "project_workspace_id" field. It's identical to ProjectWorkspaceIDEQ.
+func ProjectWorkspaceID(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldProjectWorkspaceID, v))
+}
+
+// ProjectBillingMode applies equality check predicate on the "project_billing_mode" field. It's identical to ProjectBillingModeEQ.
+func ProjectBillingMode(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldProjectBillingMode, v))
+}
+
 // Status applies equality check predicate on the "status" field. It's identical to StatusEQ.
 func Status(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldStatus, v))
@@ -468,6 +478,121 @@ func GroupIDIsNil() predicate.APIKey {
 // GroupIDNotNil applies the NotNil predicate on the "group_id" field.
 func GroupIDNotNil() predicate.APIKey {
 	return predicate.APIKey(sql.FieldNotNull(FieldGroupID))
+}
+
+// ProjectWorkspaceIDEQ applies the EQ predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDEQ(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldProjectWorkspaceID, v))
+}
+
+// ProjectWorkspaceIDNEQ applies the NEQ predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDNEQ(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldProjectWorkspaceID, v))
+}
+
+// ProjectWorkspaceIDIn applies the In predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDIn(vs ...int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldProjectWorkspaceID, vs...))
+}
+
+// ProjectWorkspaceIDNotIn applies the NotIn predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDNotIn(vs ...int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldProjectWorkspaceID, vs...))
+}
+
+// ProjectWorkspaceIDGT applies the GT predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDGT(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldProjectWorkspaceID, v))
+}
+
+// ProjectWorkspaceIDGTE applies the GTE predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDGTE(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldProjectWorkspaceID, v))
+}
+
+// ProjectWorkspaceIDLT applies the LT predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDLT(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldProjectWorkspaceID, v))
+}
+
+// ProjectWorkspaceIDLTE applies the LTE predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDLTE(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldProjectWorkspaceID, v))
+}
+
+// ProjectWorkspaceIDIsNil applies the IsNil predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDIsNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldIsNull(FieldProjectWorkspaceID))
+}
+
+// ProjectWorkspaceIDNotNil applies the NotNil predicate on the "project_workspace_id" field.
+func ProjectWorkspaceIDNotNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotNull(FieldProjectWorkspaceID))
+}
+
+// ProjectBillingModeEQ applies the EQ predicate on the "project_billing_mode" field.
+func ProjectBillingModeEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeNEQ applies the NEQ predicate on the "project_billing_mode" field.
+func ProjectBillingModeNEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeIn applies the In predicate on the "project_billing_mode" field.
+func ProjectBillingModeIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldProjectBillingMode, vs...))
+}
+
+// ProjectBillingModeNotIn applies the NotIn predicate on the "project_billing_mode" field.
+func ProjectBillingModeNotIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldProjectBillingMode, vs...))
+}
+
+// ProjectBillingModeGT applies the GT predicate on the "project_billing_mode" field.
+func ProjectBillingModeGT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeGTE applies the GTE predicate on the "project_billing_mode" field.
+func ProjectBillingModeGTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeLT applies the LT predicate on the "project_billing_mode" field.
+func ProjectBillingModeLT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeLTE applies the LTE predicate on the "project_billing_mode" field.
+func ProjectBillingModeLTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeContains applies the Contains predicate on the "project_billing_mode" field.
+func ProjectBillingModeContains(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContains(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeHasPrefix applies the HasPrefix predicate on the "project_billing_mode" field.
+func ProjectBillingModeHasPrefix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasPrefix(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeHasSuffix applies the HasSuffix predicate on the "project_billing_mode" field.
+func ProjectBillingModeHasSuffix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasSuffix(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeEqualFold applies the EqualFold predicate on the "project_billing_mode" field.
+func ProjectBillingModeEqualFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEqualFold(FieldProjectBillingMode, v))
+}
+
+// ProjectBillingModeContainsFold applies the ContainsFold predicate on the "project_billing_mode" field.
+func ProjectBillingModeContainsFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContainsFold(FieldProjectBillingMode, v))
 }
 
 // StatusEQ applies the EQ predicate on the "status" field.
