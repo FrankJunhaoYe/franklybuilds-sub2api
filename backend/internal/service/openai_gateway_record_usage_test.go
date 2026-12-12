@@ -3454,7 +3454,7 @@ func TestOpenAIGatewayServiceRecordUsage_APIKeyCodexRelayPreservesFreeFastAndReq
 		require.NotNil(t, usageRepo.lastLog.ServiceTier)
 		require.Equal(t, "priority", *usageRepo.lastLog.ServiceTier)
 
-		priorityCost, calcErr := svc.billingService.CalculateCostWithServiceTier("gpt-5.4", tokens, 1.0, "priority")
+		priorityCost, calcErr := svc.billingService.CalculateCostWithServiceTier("gpt-5.4", tokens, svc.cfg.Default.RateMultiplier, "priority")
 		require.NoError(t, calcErr)
 		require.InDelta(t, priorityCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
 		require.InDelta(t, priorityCost.ActualCost, usageRepo.lastLog.ActualCost, 1e-10)
