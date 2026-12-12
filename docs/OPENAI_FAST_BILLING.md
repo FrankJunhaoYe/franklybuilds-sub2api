@@ -7,6 +7,12 @@ OpenAI/Codex 账号按策略处理后实际发给上游的请求 `service_tier` 
 - 该定制仅作用于 OpenAI 账号。Claude Fast 及其他提供商仍使用原有响应降档逻辑。模型、token 用量和价格计算规则不变。
 - 没有新增数据库字段、迁移或 API 参数。
 
+## 0.2.29 中转账号兼容
+
+上游为自定义地址的 OpenAI API Key 账号增加了 `extra.openai_ignore_default_service_tier_downgrade`。本站保留该字段的导入、校验、存储和缓存兼容性。编辑账号时，原地址上的标志可保留，改到另一个地址时会清除，包括供应商覆盖地址的情况。
+
+本站的结算规则覆盖所有 OpenAI 账号，字段开关不改变扣款。管理界面不显示这个开关。即使上游明确返回更便宜的 `flex` 档位，仍按最终出站请求计费。测试同时核对响应观察值、账单档位、免费 Fast 和实际费用。若今后允许按响应降档，应同时复核账号配置、结算和报表。
+
 ## 0.2.23 倍率复核
 
 - Fast（`priority` / `fast`）和 Ultra Fast（`ultrafast`）分别使用渠道的 `fast_multiplier` 和 `ultrafast_multiplier`，不互相借用。分组倍率、用户专属倍率及高峰倍率继续按原有规则叠加。
