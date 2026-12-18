@@ -1874,3 +1874,17 @@ func (r *stubUserSubscriptionRepo) IncrementUsage(ctx context.Context, id int64,
 func (r *stubUserSubscriptionRepo) BatchUpdateExpiredStatus(ctx context.Context) (int64, error) {
 	return 0, errors.New("not implemented")
 }
+
+func TestWorkspaceStagedFilesRequireBillingForUploadsAndPermitCleanup(t *testing.T) {
+	for _, path := range []string{"/v1/files", "/files"} {
+		readOnly, supported := workspaceGatewayRoute(http.MethodPost, path)
+		require.True(t, supported)
+		require.False(t, readOnly)
+		readOnly, supported = workspaceGatewayRoute(http.MethodDelete, path+"/:file_id")
+		require.True(t, supported && readOnly)
+		_, supported = workspaceGatewayRoute(http.MethodDelete, path)
+		require.False(t, supported)
+		_, supported = workspaceGatewayRoute(http.MethodGet, path+"/:file_id")
+		require.False(t, supported)
+	}
+}
