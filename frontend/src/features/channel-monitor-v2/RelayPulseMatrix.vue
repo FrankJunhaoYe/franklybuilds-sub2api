@@ -23,9 +23,14 @@
       </div>
     </div>
 
-    <div v-if="rows.length" class="monitor-card-grid">
+    <MonitorSections
+      v-if="rows.length"
+      v-slot="{ cards }"
+      :items="alignedRows"
+      :provider="entry => entry.row.platform"
+    >
       <article
-        v-for="entry in alignedRows"
+        v-for="entry in cards"
         :key="rowKey(entry.row)"
         class="monitor-card card flex min-w-0 flex-col !rounded-2xl !p-5"
         :aria-label="rowLabel(entry.row)"
@@ -38,9 +43,9 @@
             <ProviderIcon :provider="entry.row.platform" :size="20" />
           </span>
           <div class="min-w-0 flex-1">
-            <h3 class="monitor-card-name text-base font-semibold leading-snug text-gray-900 dark:text-gray-100">
+            <h4 class="monitor-card-name text-base font-semibold leading-snug text-gray-900 dark:text-gray-100">
               {{ cardTitle(entry.row) }}
-            </h3>
+            </h4>
             <div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
               <span
                 v-if="entry.row.group_id || entry.row.group_name || entry.row.model"
@@ -129,7 +134,7 @@
         </div>
         <section v-if="entry.row.group_id" class="mt-4 min-w-0 border-t border-gray-100 pt-3 dark:border-dark-700">
           <div class="flex items-center justify-between gap-2">
-            <h4 class="text-xs font-medium text-gray-700 dark:text-gray-200">{{ t('channelMonitorV2.candy.title') }}</h4>
+            <h5 class="text-xs font-medium text-gray-700 dark:text-gray-200">{{ t('channelMonitorV2.candy.title') }}</h5>
             <span v-if="!monitorCandyHistories(entry.row).length" class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('channelMonitorV2.candy.disabled') }}
             </span>
@@ -169,7 +174,7 @@
           <p v-if="monitorCandyHistories(entry.row).length" class="mt-2 text-[10px] text-gray-500 dark:text-gray-400">{{ t('channelMonitorV2.candy.legend') }}</p>
         </section>
       </article>
-    </div>
+    </MonitorSections>
     <div v-else class="card flex min-h-[200px] items-center justify-center !rounded-2xl !p-6">
       <EmptyState :title="t('channelMonitorV2.cards.emptyTitle')" :description="t('channelMonitorV2.empty.description')" />
     </div>
@@ -221,6 +226,7 @@ import type {
 } from '@/api/channelMonitorV2'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/icons/Icon.vue'
+import MonitorSections from '@/components/user/monitor/MonitorSections.vue'
 import ProviderIcon from '@/components/user/monitor/ProviderIcon.vue'
 import { platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 import {
@@ -621,11 +627,6 @@ function formatBucketRange(value: string) {
 </script>
 
 <style scoped>
-.monitor-card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
-  gap: 1.25rem;
-}
 .monitor-card {
   min-height: 280px;
 }

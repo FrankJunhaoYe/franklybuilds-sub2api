@@ -134,6 +134,30 @@ function floatingTooltip() {
 }
 
 describe('RelayPulseMatrix', () => {
+  it('groups by endpoint platform, preserves order and removes empty sections after filtering', async () => {
+    const rows = [
+      row({ platform: 'gemini', group_name: 'Gemini' }),
+      row({ platform: 'openai', group_name: 'OpenAI B', model: 'claude' }),
+      row({ platform: 'anthropic', group_name: 'Claude' }),
+      row({ platform: 'openai', group_name: 'OpenAI A', group_id: 8 }),
+      row({ platform: 'new-provider', group_name: 'New' }),
+    ]
+    const wrapper = mountMatrix({ rows })
+    const sections = () => wrapper.findAll('section[aria-labelledby]').map(section => [
+      section.get('h3').text(), section.findAll('article h4').map(title => title.text()),
+    ])
+    expect(sections()).toEqual([
+      ['channelStatus.sections.anthropic', ['Claude']],
+      ['channelStatus.sections.openai', ['OpenAI B', 'OpenAI A']],
+      ['channelStatus.sections.other', ['Gemini', 'New']],
+    ])
+    await wrapper.setProps({ rows: [rows[0]] })
+    expect(sections()).toEqual([['channelStatus.sections.other', ['Gemini']]])
+    await wrapper.setProps({ rows: [] })
+    expect(sections()).toEqual([])
+    expect(wrapper.find('article').exists()).toBe(false)
+  })
+
   it('shows privacy-safe hover tooltips and multi-band colors without click modal', async () => {
     const wrapper = mountMatrix()
 

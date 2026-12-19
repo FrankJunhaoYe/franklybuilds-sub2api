@@ -45,10 +45,10 @@ A caveat on the display face: `theme.css` previously named `Cormorant Garamond` 
 
 After upstream updates, run type checking, the frontend suite and production build. Visually inspect login, both dashboards, operations, profile binding, a data table and a teleported dialog in light/dark mode and at mobile widths. Automated tests do not establish visual correctness or actual browser font loading.
 
-## Passive channel status cards
+## Channel status cards
 
-`views/user/ChannelStatusV2View.vue` keeps the passive monitor's filters, summary, chart and detail tables. Its `features/channel-monitor-v2/RelayPulseMatrix.vue` now presents each existing matrix row as a card, using the active monitor's identity / metrics / history layout. The grid responds to available content width, including the sidebar; filter controls wrap on narrow screens. The active monitor is unchanged.
+On `/monitor`, `components/user/monitor/MonitorSections.vue` groups cards in the order Claude / Anthropic, OpenAI, then other channels. The active monitor reads each probe's `provider` in `MonitorCardGrid.vue`. The passive monitor uses the matrix row's `platform` in `features/channel-monitor-v2/RelayPulseMatrix.vue`. Keep the API order within each section and hide empty sections after filtering. The grid adapts to available width.
 
-This is a frontend presentation change: the V2 endpoints, grouping dimensions, health calculation, time buckets and visibility settings still own the data contract. Preserve the throughput visibility flag and privacy-safe metrics; zeroed absolute counts in user responses do not by themselves mean a channel has no traffic. History blocks support hover, keyboard focus and tap, with viewport-contained tooltips. Wheel zoom applies only over history blocks so the rest of the cards remain normally scrollable.
+`views/user/ChannelStatusV2View.vue` keeps the filters, summary, chart and detail tables. All sections share the same time buckets and zoom. Preserve the throughput visibility flag and privacy-safe metrics. Zeroed absolute counts in user responses do not by themselves mean a channel has no traffic. History blocks support hover, keyboard focus and tap, with viewport-contained tooltips. Wheel zoom applies only over history blocks so the rest of the cards remain normally scrollable.
 
 When merging upstream changes to this surface, verify `channel-monitor-v2` tests, the V1/V2 mode tests and locale completeness, then check populated, empty and loading states in both themes and at phone, tablet and desktop widths. Keep the Chinese and English card labels aligned.

@@ -14,15 +14,14 @@ import (
 )
 
 var (
-	ErrNotFound = infraerrors.NotFound("WORKSPACE_NOT_FOUND", "项目组或组内资源不存在")
-	ErrBudget   = infraerrors.Conflict("WORKSPACE_BUDGET_EXCEEDED", "额度超出可分配预算")
-	ErrWeekly   = infraerrors.TooManyRequests("WORKSPACE_WEEKLY_LIMIT", "成员已达到本周限额")
-	ErrMonthly  = infraerrors.TooManyRequests("WORKSPACE_MONTHLY_LIMIT", "成员已达到本月限额")
-	ErrWallet   = infraerrors.TooManyRequests("WORKSPACE_OWNER_BALANCE", "项目组负责人余额不足，请先充值")
-	ErrBalance  = infraerrors.TooManyRequests("WORKSPACE_BALANCE", "成员可用额度不足")
-	ErrPool     = infraerrors.TooManyRequests("WORKSPACE_POOL_EXHAUSTED", "项目组本月预算已用完")
-	ErrInactive = infraerrors.Forbidden("WORKSPACE_MEMBER_INACTIVE", "项目组成员或项目密钥已停用")
-	ErrGroup    = infraerrors.Forbidden("WORKSPACE_GROUP", "该项目组无法使用这个模型分组")
+	ErrNotFound      = infraerrors.NotFound("WORKSPACE_NOT_FOUND", "项目组或组内资源不存在")
+	ErrBaseCommitted = infraerrors.Conflict("WORKSPACE_BUDGET_EXCEEDED", "常规额度不能低于本月已使用和已预留的常规额度之和")
+	ErrWeekly        = infraerrors.TooManyRequests("WORKSPACE_WEEKLY_LIMIT", "成员已达到本周限额")
+	ErrMonthly       = infraerrors.TooManyRequests("WORKSPACE_MONTHLY_LIMIT", "成员已达到本月限额")
+	ErrWallet        = infraerrors.TooManyRequests("WORKSPACE_OWNER_BALANCE", "项目组负责人余额不足，请先充值")
+	ErrBalance       = infraerrors.TooManyRequests("WORKSPACE_BALANCE", "成员可用额度不足")
+	ErrInactive      = infraerrors.Forbidden("WORKSPACE_MEMBER_INACTIVE", "项目组成员或项目密钥已停用")
+	ErrGroup         = infraerrors.Forbidden("WORKSPACE_GROUP", "该项目组无法使用这个模型分组")
 )
 
 const emailSuffix = "@research-workspace.invalid"
@@ -38,10 +37,8 @@ type Store struct {
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
 type Workspace struct {
-	ID            int64   `json:"id"`
-	Name          string  `json:"name"`
-	MonthlyBudget float64 `json:"monthly_budget"`
-	ProjectBudget float64 `json:"project_budget"`
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
 }
 
 type AdminWorkspace struct {
@@ -51,11 +48,9 @@ type AdminWorkspace struct {
 }
 
 type CreateInput struct {
-	OwnerEmail    string  `json:"owner_email" binding:"required,email,max=255"`
-	Name          string  `json:"name" binding:"required,max=80"`
-	MonthlyBudget float64 `json:"monthly_budget" binding:"gt=0,lte=1000000"`
-	ProjectBudget float64 `json:"project_budget" binding:"gte=0"`
-	GroupIDs      []int64 `json:"group_ids" binding:"max=30,dive,gt=0"`
+	OwnerEmail string  `json:"owner_email" binding:"required,email,max=255"`
+	Name       string  `json:"name" binding:"required,max=80"`
+	GroupIDs   []int64 `json:"group_ids" binding:"max=30,dive,gt=0"`
 }
 
 type Group struct {
@@ -93,11 +88,10 @@ type Member struct {
 type Allowance struct {
 	Base    float64
 	Project float64
-	Weekly  float64
-	Monthly float64
-	Pool    float64
-	Wallet  float64
-	Active  bool
+	// NULL means the member has no limit for that period. Zero means exhausted.
+	Weekly, Monthly sql.NullFloat64
+	Wallet          float64
+	Active          bool
 }
 
 func (a Allowance) Available() float64 {
@@ -111,11 +105,9 @@ func (a Allowance) Check() error {
 		return ErrInactive
 	case a.Wallet <= 0:
 		return ErrWallet
-	case a.Pool <= 0:
-		return ErrPool
-	case a.Weekly <= 0:
+	case a.Weekly.Valid && a.Weekly.Float64 <= 0:
 		return ErrWeekly
-	case a.Monthly <= 0:
+	case a.Monthly.Valid && a.Monthly.Float64 <= 0:
 		return ErrMonthly
 	case a.Base+a.Project <= 0:
 		return ErrBalance
@@ -150,9 +142,6 @@ type Overview struct {
 	Month                     string   `json:"month"`
 	Used                      float64  `json:"used"`
 	OwnerBalance              float64  `json:"owner_balance"`
-	Remaining                 float64  `json:"remaining"`
-	BaseUnallocated           float64  `json:"base_unallocated"`
-	ProjectUnallocated        float64  `json:"project_unallocated"`
 	MonthTokens               int64    `json:"month_tokens"`
 	MonthRequests             int64    `json:"month_requests"`
 	MonthMissingTokenRequests int64    `json:"month_missing_token_requests"`
@@ -227,11 +216,11 @@ type queryer interface {
 
 func owned(ctx context.Context, q queryer, ownerID, id int64, lock bool) (Workspace, error) {
 	var out Workspace
-	query := `SELECT id, name, monthly_budget, project_budget FROM research_workspaces WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL`
+	query := `SELECT id, name FROM research_workspaces WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL`
 	if lock {
 		query += ` FOR UPDATE`
 	}
-	err := q.QueryRowContext(ctx, query, id, ownerID).Scan(&out.ID, &out.Name, &out.MonthlyBudget, &out.ProjectBudget)
+	err := q.QueryRowContext(ctx, query, id, ownerID).Scan(&out.ID, &out.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -239,7 +228,7 @@ func owned(ctx context.Context, q queryer, ownerID, id int64, lock bool) (Worksp
 }
 
 func (s *Store) List(ctx context.Context, ownerID int64) ([]Workspace, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, monthly_budget, project_budget FROM research_workspaces WHERE owner_id = $1 AND deleted_at IS NULL ORDER BY id`, ownerID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM research_workspaces WHERE owner_id = $1 AND deleted_at IS NULL ORDER BY id`, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +236,7 @@ func (s *Store) List(ctx context.Context, ownerID int64) ([]Workspace, error) {
 	out := []Workspace{}
 	for rows.Next() {
 		var item Workspace
-		if err := rows.Scan(&item.ID, &item.Name, &item.MonthlyBudget, &item.ProjectBudget); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -257,7 +246,7 @@ func (s *Store) List(ctx context.Context, ownerID int64) ([]Workspace, error) {
 
 func (s *Store) ListAll(ctx context.Context) ([]AdminWorkspace, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT w.id, w.name, w.monthly_budget, w.project_budget, w.owner_id, u.email
+		SELECT w.id, w.name, w.owner_id, u.email
 		FROM research_workspaces w JOIN users u ON u.id = w.owner_id
 		WHERE w.deleted_at IS NULL ORDER BY w.id
 	`)
@@ -268,7 +257,7 @@ func (s *Store) ListAll(ctx context.Context) ([]AdminWorkspace, error) {
 	out := []AdminWorkspace{}
 	for rows.Next() {
 		var item AdminWorkspace
-		if err := rows.Scan(&item.ID, &item.Name, &item.MonthlyBudget, &item.ProjectBudget, &item.OwnerID, &item.OwnerEmail); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.OwnerID, &item.OwnerEmail); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -380,9 +369,9 @@ func cents(amount float64) float64 {
 }
 
 func (s *Store) Create(ctx context.Context, in CreateInput) (Workspace, error) {
-	out := Workspace{Name: strings.TrimSpace(in.Name), MonthlyBudget: cents(in.MonthlyBudget), ProjectBudget: cents(in.ProjectBudget)}
-	if out.Name == "" || out.MonthlyBudget <= 0 || out.ProjectBudget > out.MonthlyBudget {
-		return Workspace{}, infraerrors.BadRequest("WORKSPACE_INPUT", "请输入名称，项目预算不得超过月预算")
+	out := Workspace{Name: strings.TrimSpace(in.Name)}
+	if out.Name == "" {
+		return Workspace{}, infraerrors.BadRequest("WORKSPACE_INPUT", "请输入项目组名称")
 	}
 	err := s.mutate(ctx, func(tx *sql.Tx) error {
 		var owner int64
@@ -398,9 +387,8 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (Workspace, error) {
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO research_workspaces(owner_id,name,monthly_budget,project_budget)
-			VALUES ($1,$2,$3,$4) RETURNING id
-		`, owner, out.Name, out.MonthlyBudget, out.ProjectBudget).Scan(&out.ID); err != nil {
+			INSERT INTO research_workspaces(owner_id,name) VALUES ($1,$2) RETURNING id
+		`, owner, out.Name).Scan(&out.ID); err != nil {
 			return err
 		}
 		for _, groupID := range in.GroupIDs {

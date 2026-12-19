@@ -86,7 +86,7 @@ func (s *Store) ProjectAvailable(ctx context.Context, key ProjectKey) (float64, 
 		if err != nil {
 			return err
 		}
-		spendable, err := spendableProjectWallet(ctx, tx, ownerID, key.WorkspaceID, key.UserID, "", wallets.owner)
+		spendable, err := spendableProjectWallet(ctx, tx, ownerID, key.UserID, "", wallets.owner)
 		if err != nil {
 			return err
 		}
@@ -166,20 +166,14 @@ func (s *Store) AvailableOrdinaryBalance(ctx context.Context, userID int64) (flo
 	return available, true, nil
 }
 
-func addProjectHoldsToLegacy(ctx context.Context, tx *sql.Tx, ownerID, workspaceID int64, monthAt time.Time, holds *reservations) error {
+func addProjectHoldsToLegacy(ctx context.Context, tx *sql.Tx, ownerID int64, holds *reservations) error {
 	wallet, err := PendingProjectWallet(ctx, tx, ownerID, "")
 	if err != nil {
 		return err
 	}
 	walletAmount, _ := wallet.Float64()
 	holds.wallet += walletAmount
-	var pool float64
-	err = tx.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(project_amount),0) FROM project_reservations
-		WHERE workspace_id=$1 AND accepted_at >= $2 AND expires_at > NOW()
-	`, workspaceID, monthAt).Scan(&pool)
-	holds.pool += pool
-	return err
+	return nil
 }
 
 type projectGrantHold struct {
@@ -219,7 +213,7 @@ func availableProjectGrants(ctx context.Context, tx *sql.Tx, key ProjectKey, p p
 }
 
 func projectEntitlement(ctx context.Context, tx *sql.Tx, key ProjectKey, p periods) (decimal.Decimal, decimal.Decimal, []projectGrantHold, error) {
-	member, allow, err := scanAllowance(tx.QueryRowContext(ctx, allowanceQuery, key.WorkspaceID, key.UserID, p.monthAt, p.weekAt, p.month, p.day))
+	_, allow, err := scanAllowance(tx.QueryRowContext(ctx, allowanceQuery, key.WorkspaceID, key.UserID, p.monthAt, p.weekAt, p.month, p.day))
 	if err != nil {
 		return decimal.Zero, decimal.Zero, nil, err
 	}
@@ -227,35 +221,18 @@ func projectEntitlement(ctx context.Context, tx *sql.Tx, key ProjectKey, p perio
 	if err != nil {
 		return decimal.Zero, decimal.Zero, nil, err
 	}
-	var heldBase, heldMemberMonth, heldMemberWeek, heldMonth decimal.Decimal
+	var heldBase, heldMemberMonth, heldMemberWeek decimal.Decimal
 	err = tx.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(base_amount) FILTER (WHERE user_id=$2 AND accepted_at >= $3),0),
-			COALESCE(SUM(project_amount) FILTER (WHERE user_id=$2 AND accepted_at >= $3),0),
-			COALESCE(SUM(project_amount) FILTER (WHERE user_id=$2 AND accepted_at >= $4),0),
-			COALESCE(SUM(project_amount) FILTER (WHERE accepted_at >= $3),0)
-		FROM project_reservations WHERE workspace_id=$1 AND expires_at>NOW()
-	`, key.WorkspaceID, key.UserID, p.monthAt, p.weekAt).Scan(&heldBase, &heldMemberMonth, &heldMemberWeek, &heldMonth)
-	if err != nil {
-		return decimal.Zero, decimal.Zero, nil, err
-	}
-	var legacyHeld decimal.Decimal
-	err = tx.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(r.amount),0) FROM research_reservations r
-		JOIN research_members m ON m.user_id=r.user_id AND m.legacy_managed
-		WHERE m.workspace_id=$1 AND r.expires_at>NOW()
-	`, key.WorkspaceID).Scan(&legacyHeld)
+		SELECT COALESCE(SUM(base_amount) FILTER (WHERE accepted_at >= $3),0),
+			COALESCE(SUM(project_amount) FILTER (WHERE accepted_at >= $3),0),
+			COALESCE(SUM(project_amount) FILTER (WHERE accepted_at >= $4),0)
+		FROM project_reservations WHERE workspace_id=$1 AND user_id=$2 AND expires_at>NOW()
+	`, key.WorkspaceID, key.UserID, p.monthAt, p.weekAt).Scan(&heldBase, &heldMemberMonth, &heldMemberWeek)
 	if err != nil {
 		return decimal.Zero, decimal.Zero, nil, err
 	}
 	base := decimal.Max(decimal.Zero, decimal.NewFromFloat(allow.Base).Sub(heldBase))
-	entitlement := decimal.Min(base.Add(grantsAvailable), decimal.NewFromFloat(allow.Pool).Sub(heldMonth).Sub(legacyHeld))
-	if member.WeeklyLimit > 0 {
-		entitlement = decimal.Min(entitlement, decimal.NewFromFloat(allow.Weekly).Sub(heldMemberWeek))
-	}
-	if member.MonthlyLimit > 0 {
-		entitlement = decimal.Min(entitlement, decimal.NewFromFloat(allow.Monthly).Sub(heldMemberMonth))
-	}
-	entitlement = decimal.Max(decimal.Zero, entitlement)
+	entitlement := allow.limitMember(base.Add(grantsAvailable), heldMemberWeek, heldMemberMonth)
 	return entitlement, base, grants, nil
 }
 
@@ -312,7 +289,7 @@ func (s *Store) ReserveProject(ctx context.Context, key ProjectKey, id string, e
 			if err != nil {
 				return err
 			}
-			legacy, err := readReservations(ctx, tx, ownerID, key.WorkspaceID, key.UserID, "", p.now)
+			legacy, err := readReservations(ctx, tx, ownerID, key.UserID, "", p.now)
 			if err != nil {
 				return err
 			}
@@ -325,7 +302,7 @@ func (s *Store) ReserveProject(ctx context.Context, key ProjectKey, id string, e
 			if err != nil {
 				return err
 			}
-			legacy, err := readReservations(ctx, tx, key.UserID, key.WorkspaceID, key.UserID, "", p.now)
+			legacy, err := readReservations(ctx, tx, key.UserID, key.UserID, "", p.now)
 			if err != nil {
 				return err
 			}
@@ -390,7 +367,7 @@ func (s *Store) ReserveProjectWalletPersonal(ctx context.Context, userID int64, 
 		if err != nil {
 			return err
 		}
-		balance, err := spendableProjectWallet(ctx, tx, userID, 0, userID, "", wallet.personal)
+		balance, err := spendableProjectWallet(ctx, tx, userID, userID, "", wallet.personal)
 		if err != nil {
 			return err
 		}
@@ -428,7 +405,7 @@ func DebitProjectWalletPersonal(ctx context.Context, tx *sql.Tx, userID int64, i
 	if err != nil {
 		return 0, 0, false, err
 	}
-	available, err := spendableProjectWallet(ctx, tx, userID, 0, userID, id, wallets.personal)
+	available, err := spendableProjectWallet(ctx, tx, userID, userID, id, wallets.personal)
 	if err != nil {
 		return 0, 0, false, err
 	}
@@ -483,7 +460,7 @@ func SettleProject(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, *
 	}
 	quoted := decimal.NewFromFloat(charge.Amount).Round(8)
 	projectDue := decimal.Min(quoted, entitlement)
-	projectCash, err := spendableProjectWallet(ctx, tx, ownerID, details.WorkspaceID, charge.UserID, charge.ReservationID, wallets.owner)
+	projectCash, err := spendableProjectWallet(ctx, tx, ownerID, charge.UserID, charge.ReservationID, wallets.owner)
 	if err != nil {
 		return 0, nil, details, err
 	}
@@ -504,7 +481,7 @@ func SettleProject(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, *
 		maxProject = maxProject.Add(grant.available)
 	}
 	// Extend the hold only against still available funds in the original
-	// accounting period. A member removal or budget change cannot revoke the
+	// accounting period. A member removal or quota change cannot revoke the
 	// existing hold, but may prevent a subsequent increase.
 	if projectDue.GreaterThan(maxProject) && !acceptedAt.Before(current.weekAt) && !acceptedAt.Before(current.monthAt) {
 		key := ProjectKey{WorkspaceID: details.WorkspaceID, UserID: charge.UserID}
@@ -556,7 +533,7 @@ func SettleProject(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, *
 	}
 	personal := decimal.Zero
 	if mode == BillingProjectFirst && quoted.GreaterThan(projectDue) {
-		personalCash, err := spendableProjectWallet(ctx, tx, charge.UserID, details.WorkspaceID, charge.UserID, charge.ReservationID, wallets.personal)
+		personalCash, err := spendableProjectWallet(ctx, tx, charge.UserID, charge.UserID, charge.ReservationID, wallets.personal)
 		if err != nil {
 			return 0, nil, details, err
 		}
@@ -641,12 +618,12 @@ func heldProjectGrants(ctx context.Context, tx *sql.Tx, id string) ([]projectGra
 	return grants, rows.Err()
 }
 
-func spendableProjectWallet(ctx context.Context, tx *sql.Tx, walletID, workspaceID, userID int64, reservationID string, balance decimal.Decimal) (decimal.Decimal, error) {
+func spendableProjectWallet(ctx context.Context, tx *sql.Tx, walletID, userID int64, reservationID string, balance decimal.Decimal) (decimal.Decimal, error) {
 	pending, err := PendingProjectWallet(ctx, tx, walletID, reservationID)
 	if err != nil {
 		return decimal.Zero, err
 	}
-	legacy, err := readReservations(ctx, tx, walletID, workspaceID, userID, "", time.Now())
+	legacy, err := readReservations(ctx, tx, walletID, userID, "", time.Now())
 	if err != nil {
 		return decimal.Zero, err
 	}

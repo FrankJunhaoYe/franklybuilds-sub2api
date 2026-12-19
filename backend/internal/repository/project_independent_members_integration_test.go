@@ -41,7 +41,11 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 	member := mustCreateUser(t, client, &service.User{Email: "project-member@qq.com", Balance: 10})
 	stranger := mustCreateUser(t, client, &service.User{Email: "project-stranger@qq.com", Balance: 10})
 	group := mustCreateGroup(t, client, &service.Group{Name: "project-models", Platform: service.PlatformOpenAI})
-	w, err := store.Create(ctx, workspace.CreateInput{OwnerEmail: owner.Email, Name: "Project", MonthlyBudget: 100})
+	w, err := store.Create(ctx, workspace.CreateInput{OwnerEmail: owner.Email, Name: "Project"})
+	require.NoError(t, err)
+	// Model an upgraded project. Its former budget must not cap new grants,
+	// reservations or spending, even after cumulative spend exceeds it.
+	_, err = db.ExecContext(ctx, "UPDATE research_workspaces SET monthly_budget=2, project_budget=1 WHERE id=$1", w.ID)
 	require.NoError(t, err)
 	invite, token, err := store.CreateProjectInvitation(ctx, owner.ID, w.ID, member.Email)
 	require.NoError(t, err)
@@ -79,7 +83,8 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 	require.ErrorIs(t, store.ReserveProject(ctx, pk, "insufficient-owner", 5, time.Minute), workspace.ErrWallet)
 	exec("UPDATE users SET balance=10 WHERE id=$1", owner.ID)
 	require.NoError(t, store.ReserveProject(ctx, pk, "split", 5, time.Minute))
-	settle := func(id string, amount float64) workspace.ProjectPayment {
+	settle := func(t *testing.T, id string, amount float64) workspace.ProjectPayment {
+		t.Helper()
 		tx, err := db.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
@@ -88,7 +93,7 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 		require.NoError(t, tx.Commit())
 		return payment
 	}
-	paid := settle("split", 5)
+	paid := settle(t, "split", 5)
 	require.Equal(t, 3.0, paid.ProjectPaid)
 	require.Equal(t, 2.0, paid.PersonalPaid)
 	require.Zero(t, paid.Unfunded)
@@ -99,7 +104,7 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 	require.False(t, input.Valid, "mixed request must not reveal full usage to project owner")
 	exec("UPDATE users SET balance=0 WHERE id=$1", owner.ID)
 	require.NoError(t, store.ReserveProject(ctx, pk, "own-after-exhaustion", 2, time.Minute))
-	paid = settle("own-after-exhaustion", 2)
+	paid = settle(t, "own-after-exhaustion", 2)
 	require.Zero(t, paid.ProjectPaid)
 	require.Equal(t, 2.0, paid.PersonalPaid)
 	var ownerRows int
@@ -113,7 +118,7 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 	pk.Mode = workspace.BillingProjectFirst
 	pk.KeyID = key.ID
 	require.NoError(t, store.ReserveProject(ctx, pk, "tail", 1, time.Minute))
-	paid = settle("tail", 20)
+	paid = settle(t, "tail", 20)
 	require.Positive(t, paid.Unfunded)
 	var balance float64
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT balance FROM users WHERE id=$1", member.ID).Scan(&balance))
@@ -121,9 +126,49 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 	exec("UPDATE users SET balance=10 WHERE id IN ($1,$2)", owner.ID, member.ID)
 	_, err = store.SaveMember(ctx, owner.ID, w.ID, member.ID, workspace.MemberInput{Name: "Member", BaseLimit: 8})
 	require.NoError(t, err)
+	t.Run("member limits and reservations above the former workspace budget", func(t *testing.T) {
+		for _, schedule := range []string{"once", "weekly", "monthly"} {
+			require.NoError(t, store.Grant(ctx, owner.ID, w.ID, workspace.GrantInput{
+				UserID: member.ID, Amount: 2, Schedule: schedule,
+			}))
+		}
+		home, err := store.MyProject(ctx, member.ID)
+		require.NoError(t, err)
+		require.NotNil(t, home.Workspace)
+		require.Equal(t, 11.0, home.Workspace.Entitlement) // 8 base - 3 used + 6 issued
+		require.Equal(t, 10.0, home.Workspace.Available)   // owner wallet
+		projectOnly := pk
+		projectOnly.KeyID, projectOnly.Mode = onlyKey.ID, workspace.BillingProjectOnly
+		require.ErrorIs(t, store.ReserveProject(ctx, projectOnly, "needs-wallet", 11, time.Minute), workspace.ErrWallet)
+		for _, limits := range []workspace.MemberInput{
+			{Name: "Member", BaseLimit: 8, WeeklyLimit: 7},
+			{Name: "Member", BaseLimit: 8, MonthlyLimit: 7},
+		} {
+			_, err := store.SaveMember(ctx, owner.ID, w.ID, member.ID, limits)
+			require.NoError(t, err)
+			require.NoError(t, store.ReserveProject(ctx, projectOnly, "held", 4, time.Minute))
+			require.ErrorIs(t, store.ReserveProject(ctx, projectOnly, "over-limit", 0.01, time.Minute), workspace.ErrBalance)
+			_, err = store.SaveMember(ctx, owner.ID, w.ID, member.ID, workspace.MemberInput{Name: "Member", BaseLimit: 6})
+			require.ErrorIs(t, err, workspace.ErrBaseCommitted)
+			require.NoError(t, store.ReleaseProject(ctx, member.ID, "held"))
+		}
+		// Pay from grants after all base credits are spent.
+		_, err = store.SaveMember(ctx, owner.ID, w.ID, member.ID, workspace.MemberInput{Name: "Member", BaseLimit: 3})
+		require.NoError(t, err)
+		require.NoError(t, store.ReserveProject(ctx, pk, "grant-only", 3, time.Minute))
+		payment := settle(t, "grant-only", 3)
+		require.Equal(t, 3.0, payment.ProjectPaid)
+		require.Zero(t, payment.PersonalPaid)
+		overview, err := store.Overview(ctx, owner.ID, w.ID)
+		require.NoError(t, err)
+		require.Equal(t, 6.0, overview.Used)
+		require.Equal(t, 7.0, overview.OwnerBalance)
+		require.Len(t, overview.Members, 1)
+		require.Equal(t, 3.0, overview.Members[0].Available)
+	})
 	require.NoError(t, store.ReserveProject(ctx, pk, "leave-inflight", 2, time.Minute))
 	require.NoError(t, store.LeaveProject(ctx, member.ID))
-	paid = settle("leave-inflight", 3)
+	paid = settle(t, "leave-inflight", 3)
 	require.Equal(t, 2.0, paid.ProjectPaid, "accepted request remains funded after removal")
 	require.Zero(t, paid.PersonalPaid, "removal must not shift the original project portion to the member")
 	require.Equal(t, 1.0, paid.Unfunded)

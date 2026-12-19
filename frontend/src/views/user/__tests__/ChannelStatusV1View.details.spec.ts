@@ -34,12 +34,30 @@ function mountView() {
         <button class="refresh" @click="$emit('refresh')">Refresh</button>
       </div>` },
       MonitorCardGrid: false,
+      MonitorSections: false,
       MonitorCard: { props: ['availabilityValue'], template: '<output>{{ availabilityValue }}</output>' }
     } }
   })
 }
 
 describe('channel monitor automatic detail refresh', () => {
+  it('keeps active probes and their availability under the correct provider', async () => {
+    mocks.list.mockResolvedValueOnce({ items: [
+      { id: 1, provider: 'gemini', availability_7d: 91 },
+      { id: 2, provider: 'openai', availability_7d: 92 },
+      { id: 3, provider: 'anthropic', availability_7d: 93 },
+    ] })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('section').map(section => [
+      section.get('h3').text(), section.get('output').text(),
+    ])).toEqual([
+      ['channelStatus.sections.anthropic', '93'],
+      ['channelStatus.sections.openai', '92'],
+      ['channelStatus.sections.other', '91'],
+    ])
+  })
+
   it.each(['fifteen', 'thirty'])('refreshes the cached %s-day availability on timer ticks', async (tab) => {
     const wrapper = mountView()
     await flushPromises()

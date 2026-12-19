@@ -73,7 +73,7 @@ func (s *Store) MyProject(ctx context.Context, userID int64) (MyProject, error) 
 			if err != nil {
 				return err
 			}
-			legacyHold, err := readReservations(ctx, tx, ownerID, p.ID, userID, "", period.now)
+			legacyHold, err := readReservations(ctx, tx, ownerID, userID, "", period.now)
 			if err != nil {
 				return err
 			}

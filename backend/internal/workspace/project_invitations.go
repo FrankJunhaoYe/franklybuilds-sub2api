@@ -130,11 +130,11 @@ func (s *Store) AcceptProjectInvitation(ctx context.Context, userID, inviteID in
 		// Keep the workspace lock order consistent with other member changes.
 		var ownerID int64
 		if err := tx.QueryRowContext(ctx, `
-			SELECT w.id,w.name,w.monthly_budget,w.project_budget,w.owner_id
+			SELECT w.id,w.name,w.owner_id
 			FROM research_workspaces w JOIN research_project_invitations i ON i.workspace_id=w.id
 			WHERE i.id=$1 AND i.token_digest=$2 AND i.revoked_at IS NULL AND w.deleted_at IS NULL
 			FOR UPDATE OF w
-		`, inviteID, digest).Scan(&w.ID, &w.Name, &w.MonthlyBudget, &w.ProjectBudget, &ownerID); err != nil {
+		`, inviteID, digest).Scan(&w.ID, &w.Name, &ownerID); err != nil {
 			return err
 		}
 		if ownerID == userID {

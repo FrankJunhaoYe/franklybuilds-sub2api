@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ResearchWorkspaceView from '../ResearchWorkspaceView.vue'
 
-const { list, overview, keys, revokeKey, adminList, adminOverview, adminDeleteMember, auth } = vi.hoisted(() => ({
+const { list, overview, keys, revokeKey, create, adminList, adminOverview, adminDeleteMember, auth } = vi.hoisted(() => ({
   list: vi.fn(),
+  create: vi.fn(),
   overview: vi.fn(),
   keys: vi.fn(),
   revokeKey: vi.fn(),
@@ -15,12 +16,13 @@ const { list, overview, keys, revokeKey, adminList, adminOverview, adminDeleteMe
 
 vi.mock('@/api/researchWorkspaces', () => ({
   researchWorkspaces: {
-    list, overview, keys, revokeKey,
+    list, overview, keys, revokeKey, create,
+    groups: vi.fn().mockResolvedValue([]),
     me: vi.fn().mockResolvedValue({ workspace: null, invites: [] }),
     admin: { list: adminList, overview: adminOverview, deleteMember: adminDeleteMember }
   }
 }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({
   default: { template: '<div><slot /></div>' }
@@ -32,6 +34,44 @@ vi.mock('vue-i18n', async (importOriginal) => ({
 }))
 
 describe('ResearchWorkspaceView', () => {
+  it('creates a project with no budget and ignores legacy budget fields in the overview', async () => {
+    auth.isAdmin = true
+    const space = { id: 5, owner_id: 1, name: 'Lab', owner_email: 'lab@example.com' }
+    adminList.mockResolvedValueOnce([]).mockResolvedValueOnce([space])
+    create.mockImplementationOnce(async input => {
+      expect({ ...input }).toEqual({ name: space.name, owner_email: space.owner_email, group_ids: [] })
+      return space
+    })
+    adminOverview.mockResolvedValueOnce({
+      ...space, month: '2030-01', owner_balance: 50, used: 12,
+      monthly_budget: 10, project_budget: 1, base_unallocated: 7, project_unallocated: 1,
+      groups: [], grants: [], members: [{ id: 8, name: 'Member', active: true, available: 9 }]
+    })
+    const wrapper = mount(ResearchWorkspaceView, { global: { stubs: { teleport: true, RouterLink: true } } })
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text() === 'researchWorkspace.create')!.trigger('click')
+      await flushPromises()
+      const form = wrapper.get('[role="dialog"] form')
+      expect(form.find('input[type="number"]').exists()).toBe(false)
+      await form.get('input:not([type])').setValue(space.name)
+      await form.get('input[type="email"]').setValue(space.owner_email)
+      await form.trigger('submit')
+      await flushPromises()
+      expect(wrapper.text()).toContain('$12.00')
+      expect(wrapper.text()).toContain('$50.00')
+      expect(wrapper.text()).toContain('$9.00')
+      expect(wrapper.text()).not.toContain('researchWorkspace.baseAvailable')
+      expect(wrapper.find('progress').exists()).toBe(false)
+      await wrapper.findAll('button').find(b => b.text() === 'researchWorkspace.grant')!.trigger('click')
+      expect(wrapper.text()).not.toContain('researchWorkspace.projectAvailable')
+      expect(wrapper.get('[role="dialog"]').text()).toContain('researchWorkspace.weekly')
+    } finally {
+      wrapper.unmount()
+      auth.isAdmin = false
+    }
+  })
+
   it('lets an owner revoke a paused member key and reports revoked only after confirmation', async () => {
     const space = { id: 4, name: 'Workspace', monthly_budget: 100, project_budget: 0 }
     const member = { id: 9, name: 'Member', active: true, available: 25, week_used: 0, month_used: 0 }
