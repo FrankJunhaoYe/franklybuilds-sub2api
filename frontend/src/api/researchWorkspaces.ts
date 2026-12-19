@@ -3,8 +3,6 @@ import { apiClient } from './client'
 export interface ResearchWorkspace {
   id: number
   name: string
-  monthly_budget: number
-  project_budget: number
 }
 
 export interface AdminResearchWorkspace extends ResearchWorkspace {
@@ -70,13 +68,10 @@ export interface ResearchGrant extends ResearchGrantInput {
 export interface ResearchOverview extends ResearchWorkspace {
   month: string
   used: number
-  remaining: number
   owner_balance: number
   month_tokens: number
   month_requests: number
   month_missing_token_requests: number
-  base_unallocated: number
-  project_unallocated: number
   members: ResearchMember[]
   groups: ResearchGroup[]
   grants: ResearchGrant[]
@@ -146,8 +141,6 @@ export interface ProjectGroupRate {
 export interface ResearchCreateInput {
   owner_email: string
   name: string
-  monthly_budget: number
-  project_budget: number
   group_ids: number[]
 }
 

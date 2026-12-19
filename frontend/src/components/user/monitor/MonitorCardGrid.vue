@@ -31,12 +31,9 @@
       :description="t('channelStatus.empty.description')"
     />
 
-    <div
-      v-else
-      class="grid gap-5 grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
-    >
+    <MonitorSections v-else v-slot="{ cards }" :items="items" :provider="item => item.provider">
       <MonitorCard
-        v-for="item in items"
+        v-for="item in cards"
         :key="item.id"
         :item="item"
         :window="window"
@@ -44,7 +41,7 @@
         :countdown-seconds="countdownSeconds"
         @click="emit('cardClick', item)"
       />
-    </div>
+    </MonitorSections>
   </div>
 </template>
 
@@ -53,6 +50,7 @@ import { useI18n } from 'vue-i18n'
 import type { UserMonitorView, UserMonitorDetail } from '@/api/channelMonitor'
 import EmptyState from '@/components/common/EmptyState.vue'
 import MonitorCard from './MonitorCard.vue'
+import MonitorSections from './MonitorSections.vue'
 
 const props = defineProps<{
   items: UserMonitorView[]

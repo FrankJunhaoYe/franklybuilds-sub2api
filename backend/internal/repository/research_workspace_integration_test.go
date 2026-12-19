@@ -73,7 +73,7 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	t.Cleanup(billingCache.Stop)
 	keyService := service.ProvideAPIKeyService(keyRepo, userRepo, NewGroupRepository(client, db), nil, nil, NewAPIKeyCache(integrationRedis), cfg, billingCache, nil, store)
 	space, err := store.Create(ctx, workspace.CreateInput{
-		OwnerEmail: owner.Email, Name: "Research", MonthlyBudget: 10, ProjectBudget: 2,
+		OwnerEmail: owner.Email, Name: "Research",
 	})
 	require.NoError(t, err)
 	memberID, err := store.SaveMember(ctx, owner.ID, space.ID, 0, workspace.MemberInput{
@@ -265,7 +265,7 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 
 	// An owner can manage multiple workspaces, all spending the same wallet.
 	secondSpace, err := store.Create(ctx, workspace.CreateInput{
-		OwnerEmail: owner.Email, Name: "Another workspace", MonthlyBudget: 10,
+		OwnerEmail: owner.Email, Name: "Another workspace",
 		GroupIDs: []int64{group.ID},
 	})
 	require.NoError(t, err)
@@ -463,8 +463,9 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	ownerOverview, err = store.Overview(ctx, owner.ID, space.ID)
 	require.NoError(t, err)
 	require.Empty(t, ownerOverview.Members)
-	require.Equal(t, 5.0, ownerOverview.BaseUnallocated)
-	require.Equal(t, 2.0, ownerOverview.ProjectUnallocated)
+	require.Equal(t, 3.0, ownerOverview.Used, "removing a member preserves historical spending")
+	require.Len(t, ownerOverview.Grants, 1)
+	require.Zero(t, ownerOverview.Grants[0].Available, "unused grants are reclaimed")
 	history, err := store.Usage(ctx, owner.ID, space.ID, memberID, 0, "")
 	require.NoError(t, err)
 	require.Len(t, history, 1)

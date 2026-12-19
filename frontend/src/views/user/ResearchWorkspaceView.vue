@@ -30,7 +30,7 @@
       <ProjectMembershipPanel @content="memberContent = $event" />
 
       <template v-if="overview">
-        <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" :aria-label="tr('title')">
+        <section class="grid gap-3 md:grid-cols-3" :aria-label="tr('title')">
           <div class="card p-4">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('ownerBalance') }}</p>
             <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.owner_balance) }}</p>
@@ -39,12 +39,6 @@
           <div class="card p-4">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('used') }}</p>
             <p class="mt-1 text-2xl font-semibold tabular-nums">{{ spendMoney(overview.used) }}</p>
-            <progress class="mt-2 h-1.5 w-full accent-primary-600" :aria-label="tr('used')" :value="overview.used" :max="overview.monthly_budget" />
-          </div>
-          <div class="card p-4">
-            <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('remaining') }}</p>
-            <p class="mt-1 text-2xl font-semibold tabular-nums">{{ money(overview.remaining) }}</p>
-            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ tr('budget') }} {{ money(overview.monthly_budget) }}</p>
           </div>
           <div class="card p-4">
             <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('monthTokens') }}</p>
@@ -57,11 +51,6 @@
             </p>
           </div>
         </section>
-
-        <div class="card flex flex-wrap gap-x-8 gap-y-2 px-4 py-3 text-sm">
-          <span>{{ tr('baseAvailable') }} <strong class="ml-1 tabular-nums">{{ money(overview.base_unallocated) }}</strong></span>
-          <span>{{ tr('projectAvailable') }} <strong class="ml-1 tabular-nums">{{ money(overview.project_unallocated) }}</strong></span>
-        </div>
 
         <div class="card overflow-hidden">
           <nav class="flex flex-wrap gap-3 border-b border-gray-100 px-4 py-2 dark:border-dark-700" :aria-label="tr('title')">
@@ -84,28 +73,33 @@
             </div>
             <div v-if="!overview.members.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noMembers') }}</div>
             <div v-else class="overflow-x-auto">
-              <table class="workspace-table">
+              <table class="workspace-table member-table">
                 <thead><tr><th>{{ tr('member') }}</th><th>{{ tr('weekUsed') }}</th><th>{{ tr('monthUsed') }}</th><th>{{ tr('available') }}</th><th>{{ tr('actions') }}</th></tr></thead>
                 <tbody>
                   <tr v-for="member in sortedMembers" :key="member.id">
                     <td>
                       <div class="flex items-center gap-2">
                         <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary-50 font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300" aria-hidden="true">{{ Array.from(member.name)[0] }}</span>
-                        <span class="font-medium">{{ member.name }}<small v-if="!member.active" class="block text-gray-500 dark:text-dark-400">{{ tr('inactive') }}</small></span>
+                        <span class="min-w-0 break-words font-medium">{{ member.name }}<small v-if="!member.active" class="block text-gray-500 dark:text-dark-400">{{ tr('inactive') }}</small></span>
                       </div>
                     </td>
                     <td class="tabular-nums">
+                      <span class="block text-xs text-gray-500 dark:text-dark-400 sm:hidden" aria-hidden="true">{{ tr('weekUsed') }}</span>
                       <span class="font-medium">{{ spendMoney(member.week_used) }}</span>
                       <span class="mt-0.5 block text-xs text-gray-500 dark:text-dark-400">{{ tokenLabel(member.week_tokens, member.week_missing_token_requests) }}</span>
                     </td>
                     <td class="tabular-nums">
+                      <span class="block text-xs text-gray-500 dark:text-dark-400 sm:hidden" aria-hidden="true">{{ tr('monthUsed') }}</span>
                       <span class="font-medium">{{ spendMoney(member.month_used) }}</span>
                       <span class="mt-0.5 flex flex-wrap gap-x-2 text-xs text-gray-500 dark:text-dark-400">
                         <span>{{ tokenLabel(member.month_tokens, member.month_missing_token_requests) }}</span>
                         <span>{{ countLabel('requests', member.month_requests) }}</span>
                       </span>
                     </td>
-                    <td class="font-semibold tabular-nums">{{ money(member.available) }}</td>
+                    <td class="font-semibold tabular-nums">
+                      <span class="block text-xs font-normal text-gray-500 dark:text-dark-400 sm:hidden" aria-hidden="true">{{ tr('available') }}</span>
+                      {{ money(member.available) }}
+                    </td>
                     <td><div class="flex flex-wrap items-center gap-3">
                       <button v-if="canManage && member.active" type="button" class="workspace-link" @click="openGrant(member)">{{ tr('grant') }}</button>
                       <button v-if="canManage" type="button" class="workspace-link" @click="openManage(member)">{{ tr('manage') }}</button>
@@ -187,10 +181,6 @@
       <form class="space-y-4" @submit.prevent="createWorkspace">
         <label class="block space-y-1"><span>{{ tr('workspaceName') }}</span><input v-model.trim="createForm.name" class="input" required maxlength="80" /></label>
         <label class="block space-y-1"><span>{{ tr('owner') }}</span><input v-model.trim="createForm.owner_email" type="email" class="input" required /></label>
-        <div class="grid gap-3 sm:grid-cols-2">
-          <label class="block space-y-1"><span>{{ tr('budget') }}</span><input v-model.number="createForm.monthly_budget" class="input" type="number" min="0.01" step="0.01" required /></label>
-          <label class="block space-y-1"><span>{{ tr('projectBudget') }}</span><input v-model.number="createForm.project_budget" class="input" type="number" min="0" step="0.01" required /></label>
-        </div>
         <fieldset class="space-y-2"><legend class="mb-2 font-medium">{{ tr('groups') }}</legend>
           <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('defaultGroups') }}</p>
           <p v-if="!platformGroups.length" class="text-sm text-gray-500 dark:text-dark-400">{{ tr('noGroups') }}</p>
@@ -259,7 +249,6 @@
 
     <BaseDialog :show="dialog === 'grant'" :title="tr('grant')" @close="closeDialog">
       <form class="space-y-4" @submit.prevent="allocate">
-        <p class="text-sm text-gray-500 dark:text-dark-400">{{ tr('projectAvailable') }} <strong>{{ money(overview?.project_unallocated ?? 0) }}</strong></p>
         <label class="block space-y-1"><span>{{ tr('member') }}</span><select v-model.number="grantForm.user_id" class="input" required>
           <option disabled value="">{{ tr('selectMember') }}</option>
           <option v-for="member in activeMembers" :key="member.id" :value="member.id">{{ member.name }}</option>
@@ -370,7 +359,7 @@ const ratesLoaded = ref(false)
 const pendingDelete = ref<AdminResearchWorkspace>()
 const selectedMember = ref<ResearchMember>()
 const platformGroups = ref<ResearchGroup[]>([])
-const createForm = reactive<ResearchCreateInput>({ owner_email: '', name: '', monthly_budget: 1000, project_budget: 500, group_ids: [] })
+const createForm = reactive<ResearchCreateInput>({ owner_email: '', name: '', group_ids: [] })
 const memberForm = reactive<ResearchMemberInput>({ name: '', base_limit: 0, weekly_limit: 0, monthly_limit: 0 })
 const grantForm = reactive<Omit<ResearchGrantInput, 'user_id'> & { user_id: number | '' }>({ user_id: '', amount: 0, schedule: 'once', note: '' })
 const keyForm = reactive<{ name: string; group_id: number | '' }>({ name: '', group_id: '' })
@@ -801,5 +790,28 @@ onMounted(() => void initialize())
 }
 .workspace-link {
   @apply whitespace-nowrap text-sm font-medium text-primary-700 hover:underline dark:text-primary-300;
+}
+@media (max-width: 639px) {
+  .member-table {
+    @apply block min-w-0;
+  }
+  .member-table thead {
+    @apply sr-only;
+  }
+  .member-table tbody {
+    @apply block;
+  }
+  .member-table tr {
+    @apply grid grid-cols-2 gap-3 border-t border-gray-100 px-4 py-3 dark:border-dark-700;
+  }
+  .member-table td {
+    @apply min-w-0 break-words border-0 p-0;
+  }
+  .member-table td:nth-child(4) {
+    @apply col-start-2 row-start-1 text-right;
+  }
+  .member-table td:last-child {
+    @apply col-span-2;
+  }
 }
 </style>

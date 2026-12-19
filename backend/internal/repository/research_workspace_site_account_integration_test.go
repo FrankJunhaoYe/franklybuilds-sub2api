@@ -57,7 +57,7 @@ func TestResearchMemberSiteAccountAndConcurrency(t *testing.T) {
 	ownerToken, err := auth.GenerateToken(ctx, owner)
 	require.NoError(t, err)
 	space, err := store.Create(ctx, workspace.CreateInput{
-		OwnerEmail: owner.Email, Name: "Research", MonthlyBudget: 20,
+		OwnerEmail: owner.Email, Name: "Research",
 	})
 	require.NoError(t, err)
 
@@ -132,7 +132,7 @@ func TestResearchMemberSiteAccountAndConcurrency(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.DeleteMember(ctx, owner.ID, space.ID, deletedID))
 	deletedSpace, err := store.Create(ctx, workspace.CreateInput{
-		OwnerEmail: owner.Email, Name: "Deleted group", MonthlyBudget: 20,
+		OwnerEmail: owner.Email, Name: "Deleted group",
 	})
 	require.NoError(t, err)
 	deletedSpaceMemberID, err := store.SaveMember(ctx, owner.ID, deletedSpace.ID, 0, workspace.MemberInput{Name: "Deleted group's member"})

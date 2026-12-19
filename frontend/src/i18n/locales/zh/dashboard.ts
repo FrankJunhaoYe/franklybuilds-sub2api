@@ -579,6 +579,11 @@ export default {
 
   // Channel Status (user-facing read-only view)
   channelStatus: {
+    sections: {
+      anthropic: 'Claude / Anthropic',
+      openai: 'OpenAI',
+      other: '其他渠道'
+    },
     title: '渠道状态',
     description: '查看渠道可用性、延迟和近期状态',
     searchPlaceholder: '搜索渠道...',

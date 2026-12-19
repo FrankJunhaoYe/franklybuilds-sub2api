@@ -15,24 +15,17 @@ func (s *Store) SaveMember(ctx context.Context, ownerID, id, userID int64, in Me
 		return 0, infraerrors.BadRequest("WORKSPACE_MEMBER_NAME", "请输入成员名称")
 	}
 	err := s.mutate(ctx, func(tx *sql.Tx) error {
-		w, err := owned(ctx, tx, ownerID, id, true)
-		if err != nil {
+		if _, err := owned(ctx, tx, ownerID, id, true); err != nil {
 			return err
 		}
 		var duplicate bool
-		var baseCommitted, usedBase float64
-		err = tx.QueryRowContext(ctx, `
+		var usedBase float64
+		err := tx.QueryRowContext(ctx, `
 			SELECT EXISTS(SELECT 1 FROM research_members WHERE workspace_id=$1 AND name=$2 AND user_id <> $3 AND deleted_at IS NULL),
-				COALESCE((SELECT SUM(base_limit) FROM research_members WHERE workspace_id=$1 AND user_id <> $3 AND deleted_at IS NULL),0)
-					+ COALESCE((SELECT SUM(c.base_charged) FROM research_charges c JOIN research_members m USING(workspace_id,user_id)
-						WHERE c.workspace_id=$1 AND c.created_at >= $4 AND m.deleted_at IS NOT NULL),0)
-					+ COALESCE((SELECT SUM(p.base_amount) FROM project_reservations p JOIN research_members m USING(workspace_id,user_id)
-						WHERE p.workspace_id=$1 AND p.accepted_at >= $4 AND p.expires_at > clock_timestamp()
-							AND m.deleted_at IS NOT NULL),0),
 				COALESCE((SELECT SUM(base_charged) FROM research_charges WHERE workspace_id=$1 AND user_id=$3 AND created_at >= $4),0)
 					+ COALESCE((SELECT SUM(base_amount) FROM project_reservations
 						WHERE workspace_id=$1 AND user_id=$3 AND accepted_at >= $4 AND expires_at > clock_timestamp()),0)
-		`, id, in.Name, userID, currentPeriods().monthAt).Scan(&duplicate, &baseCommitted, &usedBase)
+		`, id, in.Name, userID, currentPeriods().monthAt).Scan(&duplicate, &usedBase)
 		if err != nil {
 			return err
 		}
@@ -40,8 +33,8 @@ func (s *Store) SaveMember(ctx context.Context, ownerID, id, userID int64, in Me
 			return infraerrors.Conflict("WORKSPACE_MEMBER_NAME", "组内已有同名成员")
 		}
 		in.BaseLimit = cents(in.BaseLimit)
-		if in.BaseLimit < usedBase || cents(baseCommitted+in.BaseLimit) > cents(w.MonthlyBudget-w.ProjectBudget) {
-			return ErrBudget
+		if in.BaseLimit < usedBase {
+			return ErrBaseCommitted
 		}
 		in.WeeklyLimit, in.MonthlyLimit = cents(in.WeeklyLimit), cents(in.MonthlyLimit)
 		if userID > 0 {
@@ -285,28 +278,18 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 		if err := refreshGrants(ctx, tx, id, p); err != nil {
 			return err
 		}
-		committed, err := projectCommitted(ctx, tx, id, p)
-		if err != nil {
+		if err := finalizePendingReclaims(ctx, tx, id, p); err != nil {
 			return err
 		}
-		out.ProjectUnallocated = cents(w.ProjectBudget - committed)
-		var baseCommitted float64
-		err = tx.QueryRowContext(ctx, `
-			SELECT COALESCE(SUM(c.base_charged+c.project_charged),0),
-				COALESCE(SUM(c.base_charged) FILTER (WHERE m.deleted_at IS NOT NULL),0)
-				+ COALESCE((SELECT SUM(p.base_amount) FROM project_reservations p JOIN research_members a USING(workspace_id,user_id)
-					WHERE p.workspace_id=$1 AND p.accepted_at >= $2 AND p.expires_at > clock_timestamp()
-						AND a.deleted_at IS NOT NULL),0)
-			FROM research_charges c JOIN research_members m USING(workspace_id,user_id)
-			WHERE c.workspace_id=$1 AND c.created_at >= $2
-		`, id, p.monthAt).Scan(&out.Used, &baseCommitted)
-		if err != nil {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(base_charged+project_charged),0)
+			FROM research_charges WHERE workspace_id=$1 AND created_at >= $2
+		`, id, p.monthAt).Scan(&out.Used); err != nil {
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT balance FROM users WHERE id = $1`, ownerID).Scan(&out.OwnerBalance); err != nil {
 			return err
 		}
-		out.Remaining = max(0, min(w.MonthlyBudget-out.Used, out.OwnerBalance))
 		out.Groups, err = listGroups(ctx, tx, id)
 		if err != nil {
 			return err
@@ -322,7 +305,6 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 				return err
 			}
 			out.Members = append(out.Members, m)
-			baseCommitted += m.BaseLimit
 		}
 		if err := rows.Close(); err != nil {
 			return err
@@ -330,7 +312,6 @@ func (s *Store) Overview(ctx context.Context, ownerID, id int64) (Overview, erro
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		out.BaseUnallocated = cents(w.MonthlyBudget - w.ProjectBudget - baseCommitted)
 		if err := readOverviewUsage(ctx, tx, id, p, &out); err != nil {
 			return err
 		}

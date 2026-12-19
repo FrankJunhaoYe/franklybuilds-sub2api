@@ -574,6 +574,11 @@ export default {
 
   // Channel Status (user-facing read-only view)
   channelStatus: {
+    sections: {
+      anthropic: 'Claude / Anthropic',
+      openai: 'OpenAI',
+      other: 'Other channels'
+    },
     title: 'Channel Status',
     description: 'Inspect channel availability, latency and recent status',
     searchPlaceholder: 'Search channels...',
