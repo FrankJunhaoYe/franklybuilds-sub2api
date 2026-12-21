@@ -488,3 +488,178 @@ func TestForwardAsAnthropic_ResponsesSupportedAccountStillUsesResponsesEndpoint(
 	require.Empty(t, upstream.lastReq.Header.Get("OpenAI-Beta"))
 	require.Equal(t, "ok", gjson.Get(rec.Body.String(), "content.0.text").String())
 }
+
+// Chat Completions fallback sends no service_tier. Record the observed tier
+// separately and bill the standard outbound rate.
+func TestForwardAsAnthropic_ForceChatCompletionsServiceTierReconciliation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tokens := UsageTokens{InputTokens: 1000, OutputTokens: 500}
+
+	cases := []struct {
+		name              string
+		inboundTier       string
+		responseTier      string
+		stream            bool
+		readErr           bool
+		ignoreDefaultDown bool
+	}{
+		{
+			name:        "buffered/inbound_flex_response_omitted",
+			inboundTier: "flex",
+			stream:      false,
+		},
+		{
+			name:         "buffered/inbound_flex_response_default",
+			inboundTier:  "flex",
+			responseTier: "default",
+			stream:       false,
+		},
+		{
+			name:              "buffered/inbound_flex_response_default_ignore_downgrade",
+			inboundTier:       "flex",
+			responseTier:      "default",
+			stream:            false,
+			ignoreDefaultDown: true,
+		},
+		{
+			name:         "buffered/inbound_flex_response_priority",
+			inboundTier:  "flex",
+			responseTier: "priority",
+			stream:       false,
+		},
+		{
+			name:        "buffered/inbound_priority_response_omitted",
+			inboundTier: "priority",
+			stream:      false,
+		},
+		{
+			name:        "buffered/inbound_auto_response_omitted",
+			inboundTier: "auto",
+			stream:      false,
+		},
+		{
+			name:         "buffered/response_flex_observed",
+			inboundTier:  "priority",
+			responseTier: "flex",
+			stream:       false,
+		},
+		{
+			name:         "streaming/response_flex_observed",
+			inboundTier:  "priority",
+			responseTier: "flex",
+			stream:       true,
+		},
+		{
+			name:         "streaming/inbound_flex_response_default",
+			inboundTier:  "flex",
+			responseTier: "default",
+			stream:       true,
+		},
+		{
+			name:        "streaming/inbound_flex_response_omitted",
+			inboundTier: "flex",
+			stream:      true,
+		},
+		{
+			name:         "streaming_read_error/inbound_flex_response_default",
+			inboundTier:  "flex",
+			responseTier: "default",
+			stream:       true,
+			readErr:      true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			streamLiteral := "false"
+			if tc.stream {
+				streamLiteral = "true"
+			}
+			body := []byte(`{"model":"gpt-5.4","max_tokens":32,"service_tier":"` + tc.inboundTier + `","messages":[{"role":"user","content":"hello"}],"stream":` + streamLiteral + `}`)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			var responseField string
+			if tc.responseTier != "" {
+				responseField = `"service_tier":"` + tc.responseTier + `",`
+			}
+			var resp *http.Response
+			if !tc.stream {
+				resp = &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}, "x-request-id": []string{"rid_msg_cc_tier_json"}},
+					Body: io.NopCloser(strings.NewReader(
+						`{"id":"chatcmpl_tier","object":"chat.completion","model":"gpt-5.4",` + responseField + `"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}`,
+					)),
+				}
+			} else {
+				sse := strings.Join([]string{
+					`data: {"id":"chatcmpl_tier","object":"chat.completion.chunk","model":"gpt-5.4",` + responseField + `"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}`,
+					"",
+					`data: {"id":"chatcmpl_tier","object":"chat.completion.chunk","model":"gpt-5.4","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}`,
+					"",
+				}, "\n")
+				var respBody io.ReadCloser
+				if tc.readErr {
+					respBody = &errTailReader{data: []byte(sse + "\n"), err: errors.New("simulated stream interruption")}
+				} else {
+					respBody = io.NopCloser(strings.NewReader(sse + "\ndata: [DONE]\n\n"))
+				}
+				resp = &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_msg_cc_tier_stream"}},
+					Body:       respBody,
+				}
+			}
+
+			upstream := &httpUpstreamRecorder{resp: resp}
+			svc := &OpenAIGatewayService{
+				cfg:          rawChatCompletionsTestConfig(),
+				httpUpstream: upstream,
+			}
+			account := forceChatMessagesFallbackAccount()
+			if tc.ignoreDefaultDown {
+				account.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] = true
+			}
+
+			result, err := svc.ForwardAsAnthropic(context.Background(), c, account, body, "", "")
+			if tc.readErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NotNil(t, result)
+			require.False(t, gjson.GetBytes(upstream.lastBody, "service_tier").Exists(),
+				"converted Chat Completions body should not carry service_tier")
+			require.Nil(t, result.ServiceTier,
+				"outbound ServiceTier should reflect the serialized chat body")
+			require.Equal(t, tc.responseTier, result.UpstreamResponseServiceTier)
+
+			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			userRepo := &openAIRecordUsageUserRepoStub{}
+			usageSvc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
+			require.NoError(t, usageSvc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result:  result,
+				APIKey:  &APIKey{ID: 10},
+				User:    &User{ID: 20},
+				Account: account,
+			}))
+			require.NotNil(t, usageRepo.lastLog)
+
+			rateMultiplier := usageSvc.cfg.Default.RateMultiplier
+			wantCost, calcErr := usageSvc.billingService.CalculateCostWithServiceTier("gpt-5.4", tokens, rateMultiplier, "")
+			require.NoError(t, calcErr)
+			flexCost, flexErr := usageSvc.billingService.CalculateCostWithServiceTier("gpt-5.4", tokens, rateMultiplier, "flex")
+			require.NoError(t, flexErr)
+
+			require.Nil(t, usageRepo.lastLog.ServiceTier)
+			require.Greater(t, usageRepo.lastLog.TotalCost, flexCost.TotalCost)
+			require.Greater(t, userRepo.lastAmount, flexCost.ActualCost)
+			require.InDelta(t, wantCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
+			require.InDelta(t, wantCost.ActualCost, userRepo.lastAmount, 1e-10)
+		})
+	}
+}
