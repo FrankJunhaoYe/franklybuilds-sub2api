@@ -259,6 +259,7 @@
           :rows="matrixRows"
           :coverage="matrix.coverage"
           :health-mode="healthMode"
+          :single-group-id="singleGroupId"
           :show-throughput="showThroughput"
         />
         <div
@@ -578,17 +579,33 @@ const healthMode = ref<HealthMode>(parseHealthMode(route.query.health_mode))
 const trendView = ref<TrendView>(parseTrendView(route.query.trend_view))
 const dimensions = ref<MonitorDimensions>({ platforms: [], groups: [], models: [] })
 const snapshot = ref<MonitorSnapshot | null>(null)
+const matrix = ref<MonitorMatrixResponse | null>(null)
+const singleGroupId = computed(() => {
+  if (filter.value.groupIds.length === 1) return filter.value.groupIds[0]
+  const groups = dimensions.value.groups
+  return groups.length === 1 ? groups[0].id : undefined
+})
 const summary = computed(() => {
   if (!snapshot.value) return null
   const { metrics, coverage } = snapshot.value
-  const display = monitorMetricDisplay(metrics, coverage)
+  const rows = matrix.value?.items
+  const only = rows?.length === 1 ? rows[0] : undefined
+  const channel = singleGroupId.value ?? only?.group_id ?? (only ? `${only.platform}:${only.model ?? ''}` : 'overall')
+  const display = monitorMetricDisplay(metrics, coverage, String(channel))
   const successDetail = metrics.no_traffic
     ? t(display.idle ? 'channelMonitorV2.idle.noRequests' : 'channelMonitorV2.idle.pending')
     : t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(metrics.error_rate) })
   return { ...display, successDetail }
 })
-const matrix = ref<MonitorMatrixResponse | null>(null)
-const modelRows = ref<Array<MonitorModelRow & { display: ReturnType<typeof monitorMetricDisplay> }>>([])
+const models = ref<Awaited<ReturnType<typeof api.getModels>> | null>(null)
+const modelRows = computed(() => {
+  if (!models.value) return []
+  const { items, coverage } = models.value
+  return (items || []).map(row => ({
+    ...row,
+    display: monitorMetricDisplay(row.metrics, coverage, String(singleGroupId.value ?? `${row.platform}:${row.model}`)),
+  }))
+})
 const errorRows = ref<MonitorErrorRow[]>([])
 const userRows = ref<MonitorUserRow[]>([])
 const loading = ref(false)
@@ -810,10 +827,7 @@ async function loadTab(signal?: AbortSignal, id = sequence) {
   tabLoading.value = true
   try {
     if (activeTab.value === 'models') {
-      const models = await api.getModels(filter.value, isAdmin.value, signal)
-      modelRows.value = (models.items || []).map(row => ({
-        ...row, display: monitorMetricDisplay(row.metrics, models.coverage),
-      }))
+      models.value = await api.getModels(filter.value, isAdmin.value, signal)
     } else if (activeTab.value === 'errors') {
       errorRows.value = (await api.getErrors(filter.value, isAdmin.value, signal)).items || []
     } else if (showUserRanking.value) {

@@ -25,7 +25,7 @@ const i18nT = (key: string, params?: Record<string, unknown>) => {
     'channelMonitorV2.metrics.cacheRateValue': '缓存率 {value}',
     'channelMonitorV2.matrix.noTrafficAt': '{time} 无流量',
     'channelMonitorV2.matrix.noTraffic': '无流量',
-    'channelMonitorV2.idle.ttft': '首 Token（默认）',
+    'channelMonitorV2.idle.ttft': '首 Token（模拟）',
     'channelMonitorV2.idle.cache': '缓存命中率（默认）',
     'channelMonitorV2.idle.legend': '无流量 · 默认可用',
     'channelMonitorV2.idle.pending': '尚未覆盖',
@@ -244,18 +244,23 @@ describe('RelayPulseMatrix', () => {
       showThroughput: false,
       rows: [row({ metrics: quiet, buckets: [] })],
     })
+    const drawn = wrapper.get('.monitor-card-summary dd').text()
+    expect(drawn).toMatch(/^(?:[34]\.\d|5\.0)s$/)
     for (const healthMode of ['overall', 'success', 'ttft', 'cache'] as const) {
       await wrapper.setProps({ healthMode })
+      expect(wrapper.get('.monitor-card-summary dd').text()).toBe(drawn)
       expect(wrapper.get('.monitor-health-badge').text()).toBe('默认可用')
       expect(wrapper.get('.status-dot').classes()).toContain('health-idle')
       expect(wrapper.findAll('.pulse-cell.health-idle')).toHaveLength(3)
     }
     const summary = wrapper.get('.monitor-card-summary')
-    expect(summary.text()).toContain('3–5s')
+    expect(summary.text()).toContain('首 Token（模拟）')
+    expect(wrapper.findAll('.pulse-cell').at(-1)?.attributes('title')).toContain(drawn)
     expect(summary.text()).toContain('83.5%')
     expect(summary.text()).not.toMatch(/P50|100\.0%|RPM/)
     await wrapper.get('.pulse-cell').trigger('focus')
     expect(floatingTooltip()?.textContent).toContain('默认可用')
+    expect(floatingTooltip()?.textContent).toMatch(/首 Token（模拟） (?:[34]\.\d|5\.0)s/)
     expect(floatingTooltip()?.textContent).toContain('83.5%')
     expect(floatingTooltip()?.textContent).not.toMatch(/评分|RPM/)
 
@@ -288,7 +293,7 @@ describe('RelayPulseMatrix', () => {
     expect(cells[1].classes()).toContain('health-idle')
     expect(cells[2].classes()).toContain('health-unknown')
     expect(wrapper.get('.monitor-health-badge').text()).not.toBe('默认可用')
-    expect(summaries[0].text()).not.toContain('3–5s')
+    expect(summaries[0].get('dd').text()).toBe('—')
   })
 
   it('keeps low-sample errors with hidden counts out of the idle state', () => {
@@ -304,7 +309,8 @@ describe('RelayPulseMatrix', () => {
       ] })],
     })
     expect(wrapper.get('.pulse-cell').classes()).toContain('health-unknown')
-    expect(wrapper.get('.monitor-card-summary').text()).not.toMatch(/3–5s|93\.0%/)
+    expect(wrapper.get('.monitor-card-summary').text()).not.toMatch(/模拟|93\.0%/)
+    expect(wrapper.get('.monitor-card-summary dd').text()).toBe('-')
     expect(wrapper.get('.monitor-success-rate').text()).toBe('0.00%')
   })
 

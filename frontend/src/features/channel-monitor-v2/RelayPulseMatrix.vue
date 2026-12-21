@@ -116,7 +116,7 @@
               type="button"
               class="pulse-cell relative min-w-0 rounded-sm border-0 p-0 outline-offset-1"
               :class="[
-                slot.bucket ? cellClass(slot.bucket.health, slot.bucket.metrics.request_count) : slot.idle ? 'health-idle' : 'health-unknown',
+                slot.bucket ? cellClass(slot.bucket.health, slot.bucket.metrics.request_count) : slot.idleTtft ? 'health-idle' : 'health-unknown',
                 slot.bucket ? 'has-data' : 'is-empty',
               ]"
               :title="slotTooltip(slot)"
@@ -239,7 +239,7 @@ import {
   formatMonitorSuccessRateFromError,
   formatMonitorThroughput,
   formatMonitorTokensPerSecond,
-  IDLE_TTFT,
+  idleTtft,
   monitorMetricDisplay,
   tokensPerSecondFromTpm,
   healthModeScore,
@@ -262,13 +262,14 @@ const props = withDefaults(
     rows: MonitorMatrixRow[]
     coverage: MonitorCoverage
     healthMode: HealthMode
+    singleGroupId?: number
     /** When false, RPM/TPM are omitted from tooltips (user scale privacy). */
     showThroughput?: boolean
   }>(),
   { showThroughput: true },
 )
 
-type AlignedSlot = { start: string; bucket?: MonitorMatrixBucket; idle?: boolean; idleCacheRate?: number }
+type AlignedSlot = { start: string; bucket?: MonitorMatrixBucket; idleTtft?: string; idleCacheRate?: number }
 
 const floatingTooltip = reactive({
   visible: false,
@@ -345,21 +346,23 @@ const alignedRows = computed(() => {
   const indexByStart = bucketStartIndex.value
   const from = Date.parse(props.coverage.coverage_start)
   const through = Date.parse(props.coverage.data_through)
-  const covered = starts.map(start => {
+  const coveredStarts = starts.map(start => {
     const time = Date.parse(start)
-    return time >= from && time < through
+    return time >= from && time < through ? time : null
   })
   return props.rows.map((row) => {
-    const slots: AlignedSlot[] = starts.map((start, index) => ({
-      start, idle: covered[index], idleCacheRate: row.metrics.idle_cache_rate,
-    }))
+    const channel = String(row.group_id ?? props.singleGroupId ?? `${row.platform}:${row.model ?? ''}`)
+    const slots: AlignedSlot[] = starts.map((start, index) => {
+      const time = coveredStarts[index]
+      return { start, idleTtft: time == null ? undefined : idleTtft(channel, time), idleCacheRate: row.metrics.idle_cache_rate }
+    })
     for (const bucket of row.buckets || []) {
       if (bucket.metrics.no_traffic) continue
       const key = new Date(bucket.bucket_start).toISOString()
       const index = indexByStart.get(key)
       if (index != null) slots[index] = { start: starts[index], bucket }
     }
-    const display = monitorMetricDisplay(row.metrics, props.coverage)
+    const display = monitorMetricDisplay(row.metrics, props.coverage, channel)
     const state = display.idle ? 'idle' as const : healthState(row.health, row.metrics.request_count)
     return { row, slots, display, state }
   })
@@ -467,11 +470,11 @@ function bucketTooltipLines(bucket: MonitorMatrixBucket): string[] {
 function slotTooltipLines(slot: AlignedSlot): string[] {
   if (slot.bucket) return bucketTooltipLines(slot.bucket)
   const range = formatBucketRange(slot.start)
-  if (!slot.idle) return [range, t('channelMonitorV2.idle.pending')]
+  if (!slot.idleTtft) return [range, t('channelMonitorV2.idle.pending')]
   return [
     range,
     t('channelMonitorV2.idle.legend'),
-    `${t('channelMonitorV2.idle.ttft')} ${IDLE_TTFT}`,
+    `${t('channelMonitorV2.idle.ttft')} ${slot.idleTtft}`,
     `${t('channelMonitorV2.idle.cache')} ${slot.idleCacheRate == null ? '—' : formatPercent(slot.idleCacheRate)}`,
   ]
 }

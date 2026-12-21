@@ -77,18 +77,31 @@ export function formatMonitorSuccessRateFromError(errorRate: number): string {
   return formatMonitorPercent(1 - (errorRate || 0))
 }
 
-export const IDLE_TTFT = '3–5s'
+// Seed the display-only draw with the channel and bucket, so redraws, zoom
+// and refreshes agree on the same value. There are 21 tenths from 3.0 to 5.0.
+export function idleTtft(channel: string, bucketStartMs: number): string {
+  const seed = `${channel}:${bucketStartMs}`
+  let hash = 2166136261
+  for (let i = 0; i < seed.length; i++) {
+    hash = Math.imul(hash ^ seed.charCodeAt(i), 16777619)
+  }
+  return formatMonitorMs(3000 + ((hash >>> 0) % 21) * 100)
+}
 
-export function monitorMetricDisplay(metrics: MonitorMetric, coverage: MonitorCoverage) {
+export function monitorMetricDisplay(metrics: MonitorMetric, coverage: MonitorCoverage, channel: string) {
   // A hidden count, a missing first token and a low sample count can all
   // occur with live requests. Only the server can identify a quiet window.
+  const through = Date.parse(coverage.data_through)
   const idle = metrics.no_traffic === true && coverage.coverage_complete
-    && Date.parse(coverage.data_through) > Date.parse(coverage.requested_start)
+    && through > Date.parse(coverage.requested_start)
   if (metrics.no_traffic && !idle) return { idle: false, ttft: '—', cache: '—', success: '—' }
   const cache = idle ? metrics.idle_cache_rate : metrics.cache_rate
+  // data_through is exclusive. At an exact boundary use the last covered block.
+  const step = Math.max(60, coverage.bucket_seconds) * 1000
+  const latestStart = Math.floor((through - 1) / step) * step
   return {
     idle,
-    ttft: idle ? IDLE_TTFT : formatMonitorMs(metrics.ttft.p50_ms),
+    ttft: idle ? idleTtft(channel, latestStart) : formatMonitorMs(metrics.ttft.p50_ms),
     cache: cache == null ? '—' : formatMonitorPercent(cache),
     success: idle ? '—' : formatMonitorSuccessRateFromError(metrics.error_rate),
   }
