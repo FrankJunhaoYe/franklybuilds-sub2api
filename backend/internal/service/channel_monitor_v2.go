@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -42,6 +43,7 @@ type ChannelMonitorV2Config struct {
 	RefreshIntervalSeconds int                              `json:"refresh_interval_seconds"`
 	Platforms              []ChannelMonitorV2PlatformConfig `json:"platforms"`
 	GroupIDs               []int64                          `json:"group_ids"`
+	IdleCacheRates         map[int64]float64                `json:"idle_cache_rates,omitempty"`
 	CandyProbes            []ChannelMonitorV2CandyProbe     `json:"candy_probes,omitempty"`
 	CandyHistoryLimit      int                              `json:"candy_history_limit,omitempty"`
 	HealthThresholds       ChannelMonitorV2HealthThresholds `json:"health_thresholds"`
@@ -91,6 +93,10 @@ type ChannelMonitorV2Filter struct {
 }
 
 type ChannelMonitorV2Metric struct {
+	// Computed before volume redaction. An idle group can have a display
+	// default, which must never enter CacheRate or the health calculation.
+	NoTraffic                bool                    `json:"no_traffic,omitempty"`
+	IdleCacheRate            *float64                `json:"idle_cache_rate,omitempty"`
 	SuccessRequests          int64                   `json:"success_requests"`
 	ErrorRequests            int64                   `json:"error_requests"`
 	RequestCount             int64                   `json:"request_count"`
@@ -644,6 +650,7 @@ func redactChannelMonitorV2PublicConfig(cfg *ChannelMonitorV2Config) {
 		return
 	}
 	cfg.GroupIDs = nil
+	cfg.IdleCacheRates = nil
 	cfg.CandyProbes = nil
 	cfg.CandyHistoryLimit = 0
 	cfg.IgnoredErrorCategories = nil
@@ -781,6 +788,11 @@ func normalizeChannelMonitorV2Config(cfg *ChannelMonitorV2Config) error {
 	cfg.GroupIDs, err = normalizeChannelMonitorV2GroupIDs(cfg.GroupIDs)
 	if err != nil {
 		return err
+	}
+	for groupID, rate := range cfg.IdleCacheRates {
+		if groupID <= 0 || math.IsNaN(rate) || rate < 0 || rate > 1 {
+			return fmt.Errorf("%w: idle_cache_rates requires positive group IDs and rates between 0 and 1", ErrChannelMonitorV2InvalidConfig)
+		}
 	}
 	cfg.IgnoredErrorCategories = normalizeChannelMonitorV2IgnoredCategories(cfg.IgnoredErrorCategories)
 	cfg.HealthThresholds = NormalizeChannelMonitorV2HealthThresholds(cfg.HealthThresholds)

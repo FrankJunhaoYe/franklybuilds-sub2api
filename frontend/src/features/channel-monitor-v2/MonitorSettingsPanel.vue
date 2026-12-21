@@ -154,22 +154,41 @@
             {{ t('channelMonitorV2.settings.groupsAll') }}
           </button>
         </div>
+        <p class="px-5 pt-3 text-xs leading-relaxed text-gray-500 dark:text-dark-400">
+          {{ t('channelMonitorV2.settings.idleCacheHint') }}
+        </p>
         <div class="max-h-[min(40vh,280px)] overflow-y-auto px-3 py-2 sm:px-4">
-          <div class="grid grid-cols-1 gap-1 sm:grid-cols-2">
-            <label
+          <div class="grid grid-cols-1 gap-1 lg:grid-cols-2">
+            <div
               v-for="group in groups"
               :key="group.id"
-              class="flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition hover:bg-gray-50 dark:hover:bg-dark-800/60"
+              class="flex items-center gap-3 rounded-xl px-2 py-2 text-sm transition hover:bg-gray-50 dark:hover:bg-dark-800/60"
             >
-              <input
-                type="checkbox"
-                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500/40"
-                :checked="draft.group_ids.includes(group.id)"
-                @change="toggleGroup(group.id)"
-              />
-              <span class="min-w-0 flex-1 truncate font-medium text-gray-800 dark:text-gray-100">{{ group.name }}</span>
-              <small class="shrink-0 text-xs text-gray-400">{{ platformLabel(group.platform) }} · #{{ group.id }}</small>
-            </label>
+              <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                <input
+                  type="checkbox"
+                  class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500/40"
+                  :checked="draft.group_ids.includes(group.id)"
+                  @change="toggleGroup(group.id)"
+                />
+                <span class="min-w-0">
+                  <span class="block truncate font-medium text-gray-800 dark:text-gray-100" :title="group.name">{{ group.name }}</span>
+                  <small class="text-xs text-gray-400">{{ platformLabel(group.platform) }} · #{{ group.id }}</small>
+                </span>
+              </label>
+              <label class="flex shrink-0 items-center gap-1.5 text-xs text-gray-500 dark:text-dark-400">
+                <span class="hidden sm:inline">{{ t('channelMonitorV2.settings.idleCache') }}</span>
+                <input
+                  class="input !w-20 !px-2 !py-1.5 tabular-nums"
+                  type="number" min="0" max="100" step="0.1" placeholder="—"
+                  :aria-label="t('channelMonitorV2.settings.idleCacheFor', { group: group.name })"
+                  :value="idleCachePercent(group.id)"
+                  :disabled="saving"
+                  @input="setIdleCachePercent(group.id, $event)"
+                />
+                <span>%</span>
+              </label>
+            </div>
           </div>
           <p v-if="groups.length === 0" class="empty-state py-8 text-sm text-gray-400">{{ t('channelMonitorV2.settings.groupsEmpty') }}</p>
         </div>
@@ -397,6 +416,19 @@ function toggleGroup(id: number) {
     : [...draft.value.group_ids, id].sort((a, b) => a - b)
 }
 
+function idleCachePercent(id: number) {
+  const rate = draft.value?.idle_cache_rates?.[id]
+  return rate == null ? '' : Number((rate * 100).toFixed(6))
+}
+
+function setIdleCachePercent(id: number, event: Event) {
+  if (!draft.value) return
+  const input = event.target as HTMLInputElement
+  const rates = draft.value.idle_cache_rates ??= {}
+  if (input.value === '' && !input.validity.badInput) delete rates[id]
+  else rates[id] = input.valueAsNumber / 100
+}
+
 function isCategoryIgnored(category: string): boolean {
   return Boolean(draft.value?.ignored_error_categories?.includes(category))
 }
@@ -461,6 +493,10 @@ async function load() {
 
 async function save() {
   if (!draft.value) return
+  if (Object.values(draft.value.idle_cache_rates ?? {}).some(rate => !Number.isFinite(rate) || rate < 0 || rate > 1)) {
+    appStore.showError(t('channelMonitorV2.settings.idleCacheInvalid'))
+    return
+  }
   const limit = draft.value.candy_history_limit ?? CANDY_HISTORY_LIMIT
   if (!Number.isInteger(limit) || limit < CANDY_HISTORY_LIMIT_MIN || limit > CANDY_HISTORY_LIMIT_MAX) {
     appStore.showError(t('channelMonitorV2.candy.historyLimitInvalid'))

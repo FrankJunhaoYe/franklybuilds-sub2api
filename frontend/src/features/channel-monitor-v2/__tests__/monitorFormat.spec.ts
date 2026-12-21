@@ -12,6 +12,7 @@ import {
   formatMonitorTokensPerSecond,
   healthScoreClass,
   healthStateClass,
+  idleTtft,
   scoreToBand,
   tokensPerSecondFromTpm,
   ttftDisplayState,
@@ -19,6 +20,16 @@ import {
 import type { MonitorHealth } from '@/api/channelMonitorV2'
 
 describe('monitorFormat accuracy', () => {
+  it('draws stable idle latencies in tenths of a second per channel and interval', () => {
+    const start = Date.parse('2026-08-01T00:00:00Z')
+    const windows = Array.from({ length: 30 }, (_, index) => start + index * 300000)
+    const draws = windows.map(time => idleTtft('7', time))
+    for (const value of draws) expect(value).toMatch(/^(?:[34]\.\d|5\.0)s$/)
+    expect(new Set(draws).size).toBeGreaterThan(1)
+    expect(windows.map(time => idleTtft('7', time))).toEqual(draws)
+    expect(windows.map(time => idleTtft('8', time))).not.toEqual(draws)
+  })
+
   it('converts backend TPM (per minute) to tokens/sec for display', () => {
     expect(tokensPerSecondFromTpm(60)).toBe(1)
     expect(tokensPerSecondFromTpm(6000)).toBe(100)

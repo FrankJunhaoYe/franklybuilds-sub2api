@@ -75,6 +75,34 @@ beforeEach(() => {
 })
 
 describe('MonitorSettingsPanel platform configuration', () => {
+  it('sets, validates and clears individual idle cache rates independently of group selection', async () => {
+    mocks.groups.mockResolvedValue([
+      { id: 42, platform: 'openai', name: 'A' },
+      { id: 8, platform: 'anthropic', name: 'B' },
+    ])
+    const wrapper = await panel({ ...config(), idle_cache_rates: { 42: 0.82 } })
+    const [a, b] = wrapper.findAll<HTMLInputElement>('input[aria-label="channelMonitorV2.settings.idleCacheFor"]')
+    expect(a.element.value).toBe('82')
+    expect(b.element.value).toBe('')
+    await a.setValue('101')
+    await button(wrapper, 'save').trigger('click')
+    expect(mocks.showError).toHaveBeenCalledWith('channelMonitorV2.settings.idleCacheInvalid')
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    await a.setValue('79.5')
+    await b.setValue('0')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.calls[0][0]).toMatchObject({
+      group_ids: [42], idle_cache_rates: { 42: 0.795, 8: 0 },
+    })
+    await a.setValue('')
+    await b.setValue('')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.calls[1][0].idle_cache_rates).toEqual({})
+    wrapper.unmount()
+  })
+
   it('adds a missing provider and saves its models without changing existing settings', async () => {
     const original = config()
     const wrapper = await panel(original)
