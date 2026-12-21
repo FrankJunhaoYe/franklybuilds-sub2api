@@ -6,7 +6,7 @@
  * request/error/token counts in user-facing surfaces.
  */
 
-import type { HealthScoreBand, HealthState, MonitorHealth } from '@/api/channelMonitorV2'
+import type { HealthScoreBand, HealthState, MonitorCoverage, MonitorHealth, MonitorMetric } from '@/api/channelMonitorV2'
 import { formatCompactNumber } from '@/utils/format'
 
 export function monitorIntlLocale(): string {
@@ -75,6 +75,23 @@ export function formatMonitorSuccessRate(successRequests: number, requestCount: 
 
 export function formatMonitorSuccessRateFromError(errorRate: number): string {
   return formatMonitorPercent(1 - (errorRate || 0))
+}
+
+export const IDLE_TTFT = '3–5s'
+
+export function monitorMetricDisplay(metrics: MonitorMetric, coverage: MonitorCoverage) {
+  // A hidden count, a missing first token and a low sample count can all
+  // occur with live requests. Only the server can identify a quiet window.
+  const idle = metrics.no_traffic === true && coverage.coverage_complete
+    && Date.parse(coverage.data_through) > Date.parse(coverage.requested_start)
+  if (metrics.no_traffic && !idle) return { idle: false, ttft: '—', cache: '—', success: '—' }
+  const cache = idle ? metrics.idle_cache_rate : metrics.cache_rate
+  return {
+    idle,
+    ttft: idle ? IDLE_TTFT : formatMonitorMs(metrics.ttft.p50_ms),
+    cache: cache == null ? '—' : formatMonitorPercent(cache),
+    success: idle ? '—' : formatMonitorSuccessRateFromError(metrics.error_rate),
+  }
 }
 
 /**

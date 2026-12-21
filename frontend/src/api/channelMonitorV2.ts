@@ -34,6 +34,9 @@ export interface LatencyMetric {
 }
 
 export interface MonitorMetric {
+  /** Set before privacy redaction. A zero request_count alone is ambiguous. */
+  no_traffic?: boolean
+  idle_cache_rate?: number
   success_requests: number
   error_requests: number
   request_count: number
@@ -104,6 +107,7 @@ export interface MonitorConfig {
   refresh_interval_seconds: 60 | 300
   platforms: Array<{ platform: string; enabled: boolean; models: string[] }>
   group_ids: number[]
+  idle_cache_rates?: Record<number, number>
   candy_probes?: MonitorCandyProbe[]
   candy_history_limit?: number
   health_thresholds: {

@@ -160,6 +160,37 @@ func TestChannelMonitorV2MatrixForwardsGroupingAndAdminScope(t *testing.T) {
 	require.ErrorIs(t, err, ErrChannelMonitorV2InvalidGroupBy)
 }
 
+func TestChannelMonitorV2IdleCacheRateValidation(t *testing.T) {
+	cfg := ChannelMonitorV2Config{IdleCacheRates: map[int64]float64{1: 0, 2: 0.785, 3: 1}}
+	require.NoError(t, normalizeChannelMonitorV2Config(&cfg))
+	for _, invalid := range []map[int64]float64{{0: 0.5}, {-1: 1}, {1: -0.01}, {2: 1.01}} {
+		cfg.IdleCacheRates = invalid
+		require.ErrorIs(t, normalizeChannelMonitorV2Config(&cfg), ErrChannelMonitorV2InvalidConfig)
+	}
+}
+
+func TestChannelMonitorV2MatrixIdleDefaultsSurviveRedactionWithoutChangingMeasurements(t *testing.T) {
+	empty := ChannelMonitorV2Metric{NoTraffic: true, IdleCacheRate: new(0.85)}
+	busy := ChannelMonitorV2Metric{RequestCount: 1, ErrorRequests: 1, ErrorRate: 1, RPM: 0.2}
+	repo := &channelMonitorV2RepoStub{
+		config: ChannelMonitorV2Config{Enabled: true},
+		matrix: &ChannelMonitorV2Matrix{Items: []ChannelMonitorV2MatrixRow{
+			{Metrics: empty, Health: ChannelMonitorV2HealthFor(empty)},
+			{Metrics: busy, Health: ChannelMonitorV2HealthFor(busy), Buckets: []ChannelMonitorV2TrendPoint{{Metrics: busy}}},
+		}},
+	}
+	matrix, err := NewChannelMonitorV2Service(repo).Matrix(context.Background(), ChannelMonitorV2Filter{}, ChannelMonitorV2GroupByPlatformGroup, false)
+	require.NoError(t, err)
+	require.Equal(t, empty, matrix.Items[0].Metrics)
+	require.Nil(t, matrix.Items[0].Health.Score)
+	for _, m := range []ChannelMonitorV2Metric{matrix.Items[1].Metrics, matrix.Items[1].Buckets[0].Metrics} {
+		require.Zero(t, m.RequestCount)
+		require.Zero(t, m.RPM)
+		require.False(t, m.NoTraffic)
+		require.Equal(t, 1.0, m.ErrorRate)
+	}
+}
+
 func TestChannelMonitorV2ConfigValidation(t *testing.T) {
 	cfg := ChannelMonitorV2Config{
 		Platforms: []ChannelMonitorV2PlatformConfig{
@@ -521,6 +552,7 @@ func TestSnapshotRedactsPublicConfigPolicyFields(t *testing.T) {
 					{Platform: "openai", Enabled: true, Models: []string{"gpt-5"}},
 				},
 				GroupIDs:               []int64{1, 2},
+				IdleCacheRates:         map[int64]float64{1: 0.8, 2: 0.9},
 				IgnoredErrorCategories: []string{"timeout"},
 				UpdatedBy:              &updatedBy,
 			},
@@ -534,6 +566,7 @@ func TestSnapshotRedactsPublicConfigPolicyFields(t *testing.T) {
 	snap, err := svc.Snapshot(context.Background(), ChannelMonitorV2Filter{}, false)
 	require.NoError(t, err)
 	require.Empty(t, snap.Config.GroupIDs)
+	require.Nil(t, snap.Config.IdleCacheRates)
 	require.Empty(t, snap.Config.IgnoredErrorCategories)
 	require.Nil(t, snap.Config.UpdatedBy)
 	require.Empty(t, snap.Config.Platforms[0].Models)

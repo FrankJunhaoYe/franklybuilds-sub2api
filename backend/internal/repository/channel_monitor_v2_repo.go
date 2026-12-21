@@ -21,17 +21,17 @@ func NewChannelMonitorV2Repository(db *sql.DB) service.ChannelMonitorV2Repositor
 
 func (r *channelMonitorV2Repository) GetConfig(ctx context.Context) (*service.ChannelMonitorV2Config, error) {
 	var cfg service.ChannelMonitorV2Config
-	var platforms, thresholds, probes []byte
+	var platforms, thresholds, probes, idleCacheRates []byte
 	err := r.db.QueryRowContext(ctx, `
 		SELECT version, enabled, refresh_interval_seconds, platforms, group_ids,
 		       COALESCE(ignored_error_categories, '{}'),
 		       COALESCE(health_thresholds, '{}'::jsonb),
-		       updated_at, updated_by, candy_probes, candy_history_limit
+		       updated_at, updated_by, candy_probes, candy_history_limit, idle_cache_rates
 		FROM channel_monitor_v2_config WHERE id = 1`).Scan(
 		&cfg.Version, &cfg.Enabled, &cfg.RefreshIntervalSeconds, &platforms,
 		pq.Array(&cfg.GroupIDs), pq.Array(&cfg.IgnoredErrorCategories),
 		&thresholds,
-		&cfg.UpdatedAt, &cfg.UpdatedBy, &probes, &cfg.CandyHistoryLimit,
+		&cfg.UpdatedAt, &cfg.UpdatedBy, &probes, &cfg.CandyHistoryLimit, &idleCacheRates,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("get channel monitor v2 config: %w", err)
@@ -49,6 +49,9 @@ func (r *channelMonitorV2Repository) GetConfig(ctx context.Context) (*service.Ch
 	cfg.HealthThresholds = service.NormalizeChannelMonitorV2HealthThresholds(cfg.HealthThresholds)
 	if err := json.Unmarshal(probes, &cfg.CandyProbes); err != nil {
 		return nil, fmt.Errorf("decode channel monitor v2 candy probes: %w", err)
+	}
+	if err := json.Unmarshal(idleCacheRates, &cfg.IdleCacheRates); err != nil {
+		return nil, fmt.Errorf("decode channel monitor v2 idle cache rates: %w", err)
 	}
 	return &cfg, nil
 }
@@ -75,26 +78,37 @@ func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg servi
 		}
 		probes = string(rawProbes)
 	}
+	// An older client omitting this field preserves the stored map. An
+	// explicit empty object clears all defaults, including explicit 0% rates.
+	var idleCacheRates any
+	if cfg.IdleCacheRates != nil {
+		rawRates, err := json.Marshal(cfg.IdleCacheRates)
+		if err != nil {
+			return nil, err
+		}
+		idleCacheRates = string(rawRates)
+	}
 	var updated service.ChannelMonitorV2Config
-	var raw, rawThresholds, rawProbes []byte
+	var raw, rawThresholds, rawProbes, rawIdleCacheRates []byte
 	err = r.db.QueryRowContext(ctx, `
 		UPDATE channel_monitor_v2_config
 		SET version = version + 1, enabled = $1, refresh_interval_seconds = $2,
 		    platforms = $3, group_ids = $4, ignored_error_categories = $5,
 		    health_thresholds = $6, updated_by = $7, updated_at = NOW(),
 		    candy_probes = COALESCE($9::jsonb, candy_probes),
-		    candy_history_limit = COALESCE(NULLIF($10::int, 0), candy_history_limit)
+		    candy_history_limit = COALESCE(NULLIF($10::int, 0), candy_history_limit),
+		    idle_cache_rates = COALESCE($11::jsonb, idle_cache_rates)
 		WHERE id = 1 AND version = $8
 		RETURNING version, enabled, refresh_interval_seconds, platforms, group_ids,
 		          COALESCE(ignored_error_categories, '{}'),
 		          COALESCE(health_thresholds, '{}'::jsonb),
-		          updated_at, updated_by, candy_probes, candy_history_limit`,
+		          updated_at, updated_by, candy_probes, candy_history_limit, idle_cache_rates`,
 		cfg.Enabled, cfg.RefreshIntervalSeconds, platforms, pq.Array(cfg.GroupIDs),
-		pq.Array(cfg.IgnoredErrorCategories), thresholds, cfg.UpdatedBy, expectedVersion, probes, cfg.CandyHistoryLimit,
+		pq.Array(cfg.IgnoredErrorCategories), thresholds, cfg.UpdatedBy, expectedVersion, probes, cfg.CandyHistoryLimit, idleCacheRates,
 	).Scan(&updated.Version, &updated.Enabled, &updated.RefreshIntervalSeconds, &raw,
 		pq.Array(&updated.GroupIDs), pq.Array(&updated.IgnoredErrorCategories),
 		&rawThresholds,
-		&updated.UpdatedAt, &updated.UpdatedBy, &rawProbes, &updated.CandyHistoryLimit)
+		&updated.UpdatedAt, &updated.UpdatedBy, &rawProbes, &updated.CandyHistoryLimit, &rawIdleCacheRates)
 	if err == sql.ErrNoRows {
 		return nil, service.ErrChannelMonitorV2ConfigConflict
 	}
@@ -112,6 +126,9 @@ func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg servi
 	updated.HealthThresholds = service.NormalizeChannelMonitorV2HealthThresholds(updated.HealthThresholds)
 	if err := json.Unmarshal(rawProbes, &updated.CandyProbes); err != nil {
 		return nil, fmt.Errorf("decode channel monitor v2 candy probes: %w", err)
+	}
+	if err := json.Unmarshal(rawIdleCacheRates, &updated.IdleCacheRates); err != nil {
+		return nil, fmt.Errorf("decode channel monitor v2 idle cache rates: %w", err)
 	}
 	return &updated, nil
 }
@@ -283,6 +300,9 @@ func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter ser
 	}
 	metrics := total.metric(minutes, admin)
 	applyIgnoredErrors(&metrics, ignoredTotal)
+	if metrics.NoTraffic {
+		metrics.IdleCacheRate = channelMonitorV2IdleCacheRate(cfg, configuredChannelMonitorV2GroupIDs(filter, cfg))
+	}
 	if !admin {
 		cfg.UpdatedBy = nil
 	}
@@ -361,10 +381,14 @@ func (r *channelMonitorV2Repository) GetModels(ctx context.Context, filter servi
 	}
 	items := make([]service.ChannelMonitorV2ModelRow, 0, len(accs))
 	minutes := channelMonitorV2CoveredMinutes(filter, *coverage)
+	idleRate := channelMonitorV2IdleCacheRate(cfg, configuredChannelMonitorV2GroupIDs(filter, cfg))
 	for key, acc := range accs {
 		parts := strings.SplitN(key, "\x00", 2)
 		metrics := acc.metric(minutes, admin)
 		applyIgnoredErrors(&metrics, ignoredByPM[key])
+		if metrics.NoTraffic {
+			metrics.IdleCacheRate = idleRate
+		}
 		items = append(items, service.ChannelMonitorV2ModelRow{Platform: parts[0], Model: parts[1], Metrics: metrics, Health: service.ChannelMonitorV2HealthForWithThresholds(metrics, cfg.HealthThresholds)})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Metrics.RequestCount > items[j].Metrics.RequestCount })
@@ -401,6 +425,7 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 	}
 
 	seedGroupIDs := configuredChannelMonitorV2GroupIDs(filter, cfg)
+	idleRate := channelMonitorV2IdleCacheRate(cfg, seedGroupIDs)
 	// Empty config group list means all groups — load active groups so matrix seed
 	// can materialize real platform/group rows (not bare platform placeholders).
 	if len(seedGroupIDs) == 0 && !filter.RestrictGroups &&
@@ -475,6 +500,12 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 		}
 		metrics := acc.total.metric(minutes, admin)
 		applyIgnoredErrors(&metrics, ignoredByDim[key])
+		// Even a busy row can have empty history slots. Return only the
+		// default applicable to this row, never the full configuration map.
+		metrics.IdleCacheRate = idleRate
+		if key.groupID > 0 {
+			metrics.IdleCacheRate = channelMonitorV2IdleCacheRate(cfg, []int64{key.groupID})
+		}
 		row := service.ChannelMonitorV2MatrixRow{Platform: key.platform, GroupName: acc.groupName, Model: key.model, Metrics: metrics, Health: service.ChannelMonitorV2HealthForWithThresholds(metrics, cfg.HealthThresholds), Buckets: []service.ChannelMonitorV2TrendPoint{}}
 		if key.groupID > 0 {
 			groupID := key.groupID
@@ -611,6 +642,16 @@ func channelMonitorV2CatalogFilter(filter service.ChannelMonitorV2Filter) servic
 	catalog.GroupIDs = nil
 	catalog.Models = nil
 	return catalog
+}
+
+// A combined view has no measured traffic weights for averaging group defaults.
+func channelMonitorV2IdleCacheRate(cfg service.ChannelMonitorV2Config, groupIDs []int64) *float64 {
+	if len(groupIDs) == 1 {
+		if rate, ok := cfg.IdleCacheRates[groupIDs[0]]; ok {
+			return &rate
+		}
+	}
+	return nil
 }
 
 func configuredChannelMonitorV2GroupIDs(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) []int64 {
@@ -1365,6 +1406,7 @@ func (a *metricAccumulator) metric(minutes float64, admin bool) service.ChannelM
 		minutes = 1
 	}
 	m := service.ChannelMonitorV2Metric{SuccessRequests: a.success, ErrorRequests: a.errors, RequestCount: requests, InputTokens: a.input, OutputTokens: a.output, CacheCreationTokens: a.cacheCreation, CacheReadTokens: a.cacheRead, TokenCount: tokens, RPM: float64(requests) / minutes, TPM: float64(tokens) / minutes, CacheRateNumerator: a.cacheRead, CacheRateDenominator: denom, TTFT: latencyMetric(a.ttftSum, a.ttftCount, a.hist["ttft"]), Duration: latencyMetric(a.durationSum, a.durationCount, a.hist["duration"])}
+	m.NoTraffic = requests == 0 && a.upstreamAttempts == 0 && a.upstreamAffected == 0 && tokens == 0 && a.ttftCount == 0 && a.durationCount == 0
 	if requests > 0 {
 		m.ErrorRate = float64(a.errors) / float64(requests)
 		m.SuccessRate = float64(a.success) / float64(requests)

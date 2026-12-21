@@ -86,6 +86,40 @@ func TestChannelMonitorV2MetricIncludesSuccessRate(t *testing.T) {
 	require.NotNil(t, adminMetric.UpstreamAffectedRequests)
 }
 
+func TestChannelMonitorV2IdleDefaultsUseOnlyTheVisibleGroup(t *testing.T) {
+	cfg := service.ChannelMonitorV2Config{IdleCacheRates: map[int64]float64{7: 0, 8: 0.82, 9: 0.99}}
+	filter := service.ChannelMonitorV2Filter{RestrictGroups: true, AllowedGroupIDs: []int64{7, 8}}
+	for _, tc := range []struct {
+		groups []int64
+		want   *float64
+	}{
+		{nil, nil},
+		{[]int64{7}, new(0.0)},
+		{[]int64{8}, new(0.82)},
+		{[]int64{9}, nil},
+		{[]int64{7, 8}, nil},
+	} {
+		filter.GroupIDs = tc.groups
+		scope := configuredChannelMonitorV2GroupIDs(filter, cfg)
+		require.Equal(t, tc.want, channelMonitorV2IdleCacheRate(cfg, scope), "filter %v", tc.groups)
+	}
+	require.Nil(t, channelMonitorV2IdleCacheRate(cfg, []int64{10}))
+}
+
+func TestChannelMonitorV2NoTrafficRequiresAnEmptyAccumulator(t *testing.T) {
+	acc := newMetricAccumulator()
+	require.True(t, acc.metric(5, false).NoTraffic)
+	for _, fact := range []channelMonitorV2Fact{
+		{Success: 1}, {Errors: 1}, {UpstreamAttempts: 1}, {CacheRead: 1}, {DurationCount: 1},
+	} {
+		acc = newMetricAccumulator()
+		acc.addFact(fact)
+		m := acc.metric(5, false)
+		applyIgnoredErrors(&m, 1)
+		require.False(t, m.NoTraffic, "fact %+v", fact)
+	}
+}
+
 func TestChannelMonitorV2WhereUsesConfiguredScopeAndEmptyFilterMeansAllConfigured(t *testing.T) {
 	filter := service.ChannelMonitorV2Filter{Start: time.Unix(1, 0), End: time.Unix(2, 0)}
 	cfg := service.ChannelMonitorV2Config{

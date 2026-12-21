@@ -195,23 +195,23 @@
 
       <!-- Overview KPI: success · TTFT · tokens/s(optional) · cache · (+ RPM when throughput visible) -->
       <section
-        v-if="snapshot"
+        v-if="snapshot && summary"
         class="grid grid-cols-2 gap-3 sm:grid-cols-3"
         :class="showThroughput ? 'xl:grid-cols-5' : 'xl:grid-cols-3'"
         :aria-label="t('channelMonitorV2.summaryAria')"
       >
         <MetricCell
-          :label="t('channelMonitorV2.metrics.successRate')"
-          :value="formatPercent(1 - snapshot.metrics.error_rate)"
-          :detail="t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(snapshot.metrics.error_rate) })"
-          :state="snapshot.health.error_rate"
+          :label="t(summary.idle ? 'channelMonitorV2.cards.title' : 'channelMonitorV2.metrics.successRate')"
+          :value="summary.idle ? t('channelMonitorV2.cards.idle') : summary.success"
+          :detail="summary.successDetail"
+          :state="summary.idle ? 'healthy' : snapshot.health.error_rate"
         />
         <MetricCell
-          :label="t('channelMonitorV2.metrics.ttftP50')"
-          :value="formatMs(snapshot.metrics.ttft.p50_ms)"
-          :detail="latencyKpiSecondary(snapshot.metrics.ttft)"
-          :title="latencyDetail(snapshot.metrics.ttft)"
-          :state="ttftCellState(snapshot.health.ttft, snapshot.metrics.ttft)"
+          :label="t(summary.idle ? 'channelMonitorV2.idle.ttft' : 'channelMonitorV2.metrics.ttftP50')"
+          :value="summary.ttft"
+          :detail="summary.idle ? '' : latencyKpiSecondary(snapshot.metrics.ttft)"
+          :title="summary.idle ? t('channelMonitorV2.idle.note') : latencyDetail(snapshot.metrics.ttft)"
+          :state="summary.idle ? 'healthy' : ttftCellState(snapshot.health.ttft, snapshot.metrics.ttft)"
         />
         <MetricCell
           v-if="showThroughput"
@@ -221,10 +221,10 @@
           :title="exactTps(snapshot.metrics.tpm)"
         />
         <MetricCell
-          :label="t('channelMonitorV2.metrics.cacheRate')"
-          :value="formatPercent(snapshot.metrics.cache_rate)"
-          :detail="t('channelMonitorV2.metrics.cacheDetail')"
-          :state="snapshot.health.cache || snapshot.health.overall"
+          :label="t(summary.idle ? 'channelMonitorV2.idle.cache' : 'channelMonitorV2.metrics.cacheRate')"
+          :value="summary.cache"
+          :detail="summary.idle ? '' : t('channelMonitorV2.metrics.cacheDetail')"
+          :state="summary.idle ? 'healthy' : snapshot.health.cache || snapshot.health.overall"
         />
         <MetricCell
           v-if="showThroughput"
@@ -323,7 +323,7 @@
                 >
                   <td>
                     <div class="flex items-center gap-2">
-                      <span :class="statusDot(row.health)" aria-hidden="true"></span>
+                      <span :class="statusDot(row.display.idle ? 'healthy' : row.health)" aria-hidden="true"></span>
                       <div>
                         <span class="block text-xs text-gray-500 dark:text-dark-400">{{ row.platform }}</span>
                         <strong class="font-semibold text-gray-900 dark:text-white">
@@ -333,15 +333,19 @@
                     </div>
                   </td>
                   <td>
-                    <span class="block">{{ formatPercent(1 - row.metrics.error_rate) }}</span>
-                    <small class="text-xs text-gray-400">{{ t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(row.metrics.error_rate) }) }}</small>
+                    <span class="block">{{ row.display.idle ? t('channelMonitorV2.idle.noRequests') : row.display.success }}</span>
+                    <small v-if="row.display.idle" class="text-xs text-emerald-600 dark:text-emerald-400">{{ t('channelMonitorV2.cards.idle') }}</small>
+                    <small v-else-if="!row.metrics.no_traffic" class="text-xs text-gray-400">{{ t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(row.metrics.error_rate) }) }}</small>
                   </td>
                   <td>
-                    <span class="block">{{ formatMs(row.metrics.ttft.p50_ms) }}</span>
-                    <small class="text-xs text-gray-400">{{ latencyDetail(row.metrics.ttft) }}</small>
+                    <span class="block">{{ row.display.ttft }}</span>
+                    <small class="text-xs text-gray-400">{{ row.display.idle ? t('channelMonitorV2.idle.ttft') : latencyDetail(row.metrics.ttft) }}</small>
                   </td>
                   <td v-if="showThroughput" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
-                  <td>{{ formatPercent(row.metrics.cache_rate) }}</td>
+                  <td>
+                    {{ row.display.cache }}
+                    <small v-if="row.display.idle && row.metrics.idle_cache_rate != null" class="block text-xs text-gray-400">{{ t('channelMonitorV2.idle.cache') }}</small>
+                  </td>
                   <td v-if="showThroughput">{{ formatRate(row.metrics.rpm) }}</td>
                 </tr>
               </tbody>
@@ -513,6 +517,7 @@ import {
   formatMonitorTokensPerSecond,
   tokensPerSecondFromTpm,
   healthScoreClass,
+  monitorMetricDisplay,
   monitorErrorCategoryLabel,
   ttftDisplayState,
 } from '@/features/channel-monitor-v2/monitorFormat'
@@ -573,8 +578,17 @@ const healthMode = ref<HealthMode>(parseHealthMode(route.query.health_mode))
 const trendView = ref<TrendView>(parseTrendView(route.query.trend_view))
 const dimensions = ref<MonitorDimensions>({ platforms: [], groups: [], models: [] })
 const snapshot = ref<MonitorSnapshot | null>(null)
+const summary = computed(() => {
+  if (!snapshot.value) return null
+  const { metrics, coverage } = snapshot.value
+  const display = monitorMetricDisplay(metrics, coverage)
+  const successDetail = metrics.no_traffic
+    ? t(display.idle ? 'channelMonitorV2.idle.noRequests' : 'channelMonitorV2.idle.pending')
+    : t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(metrics.error_rate) })
+  return { ...display, successDetail }
+})
 const matrix = ref<MonitorMatrixResponse | null>(null)
-const modelRows = ref<MonitorModelRow[]>([])
+const modelRows = ref<Array<MonitorModelRow & { display: ReturnType<typeof monitorMetricDisplay> }>>([])
 const errorRows = ref<MonitorErrorRow[]>([])
 const userRows = ref<MonitorUserRow[]>([])
 const loading = ref(false)
@@ -796,7 +810,10 @@ async function loadTab(signal?: AbortSignal, id = sequence) {
   tabLoading.value = true
   try {
     if (activeTab.value === 'models') {
-      modelRows.value = (await api.getModels(filter.value, isAdmin.value, signal)).items || []
+      const models = await api.getModels(filter.value, isAdmin.value, signal)
+      modelRows.value = (models.items || []).map(row => ({
+        ...row, display: monitorMetricDisplay(row.metrics, models.coverage),
+      }))
     } else if (activeTab.value === 'errors') {
       errorRows.value = (await api.getErrors(filter.value, isAdmin.value, signal)).items || []
     } else if (showUserRanking.value) {

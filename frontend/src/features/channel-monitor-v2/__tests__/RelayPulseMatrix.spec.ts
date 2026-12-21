@@ -25,6 +25,11 @@ const i18nT = (key: string, params?: Record<string, unknown>) => {
     'channelMonitorV2.metrics.cacheRateValue': '缓存率 {value}',
     'channelMonitorV2.matrix.noTrafficAt': '{time} 无流量',
     'channelMonitorV2.matrix.noTraffic': '无流量',
+    'channelMonitorV2.idle.ttft': '首 Token（默认）',
+    'channelMonitorV2.idle.cache': '缓存命中率（默认）',
+    'channelMonitorV2.idle.legend': '无流量 · 默认可用',
+    'channelMonitorV2.idle.pending': '尚未覆盖',
+    'channelMonitorV2.cards.idle': '默认可用',
     'channelMonitorV2.matrix.legendAria': '图例',
     'channelMonitorV2.matrix.bad': '差',
     'channelMonitorV2.matrix.good': '好',
@@ -185,7 +190,7 @@ describe('RelayPulseMatrix', () => {
     expect(cells[0].classes().some((c) => c.startsWith('health-score'))).toBe(true)
     // Redacted user payloads may have request_count=0 but still include score.
     expect(cells[1].classes().some((c) => c.startsWith('health-score'))).toBe(true)
-    expect(cells[2].classes()).toContain('health-unknown')
+    expect(cells[2].classes()).toContain('health-idle')
 
     // No click-to-open modal
     await cells[0].trigger('click')
@@ -228,6 +233,79 @@ describe('RelayPulseMatrix', () => {
     await wrapper.get('.pulse-cell').trigger('focus')
     expect(wrapper.text()).not.toContain('每秒 Token')
     expect(floatingTooltip()?.textContent).not.toMatch(/RPM|TPM|每秒 Token/)
+  })
+
+  it('uses the group default only while idle and restores real metrics on refresh', async () => {
+    const quiet = {
+      ...metrics(0), no_traffic: true, idle_cache_rate: 0.835,
+      rpm: 0, tpm: 0, cache_rate: 0, ttft: { sample_count: 0, p50_ms: null, p95_ms: null, avg_ms: null },
+    }
+    const wrapper = mountMatrix({
+      showThroughput: false,
+      rows: [row({ metrics: quiet, buckets: [] })],
+    })
+    for (const healthMode of ['overall', 'success', 'ttft', 'cache'] as const) {
+      await wrapper.setProps({ healthMode })
+      expect(wrapper.get('.monitor-health-badge').text()).toBe('默认可用')
+      expect(wrapper.get('.status-dot').classes()).toContain('health-idle')
+      expect(wrapper.findAll('.pulse-cell.health-idle')).toHaveLength(3)
+    }
+    const summary = wrapper.get('.monitor-card-summary')
+    expect(summary.text()).toContain('3–5s')
+    expect(summary.text()).toContain('83.5%')
+    expect(summary.text()).not.toMatch(/P50|100\.0%|RPM/)
+    await wrapper.get('.pulse-cell').trigger('focus')
+    expect(floatingTooltip()?.textContent).toContain('默认可用')
+    expect(floatingTooltip()?.textContent).toContain('83.5%')
+    expect(floatingTooltip()?.textContent).not.toMatch(/评分|RPM/)
+
+    await wrapper.setProps({ rows: [row({ metrics: { ...metrics(10), idle_cache_rate: 0.835 } })] })
+    expect(wrapper.get('.monitor-health-badge').text()).not.toBe('默认可用')
+    expect(summary.text()).toContain('100ms')
+    expect(summary.text()).toContain('50.0%')
+    expect(summary.text()).not.toContain('83.5%')
+    expect(wrapper.get('.pulse-cell').classes()).toContain('health-score5')
+    expect(wrapper.get('.pulse-cell.is-empty').attributes('title')).toContain('83.5%')
+  })
+
+  it('distinguishes zero from an unset cache rate and keeps uncovered slots gray', async () => {
+    const empty = { ...metrics(0), no_traffic: true, idle_cache_rate: 0 }
+    const wrapper = mountMatrix({
+      rows: [
+        row({ metrics: empty, buckets: [{ bucket_start: '2026-08-01T00:01:00Z', metrics: empty, health }] }),
+        row({ group_id: 8, metrics: { ...empty, idle_cache_rate: undefined }, buckets: [] }),
+      ],
+    })
+    const summaries = wrapper.findAll('.monitor-card-summary')
+    expect(summaries[0].text()).toContain('0.00%')
+    expect(summaries[1].findAll('dd')[1].text()).toBe('—')
+    await wrapper.setProps({ coverage: coverage({
+      coverage_start: '2026-08-01T00:01:00Z', data_through: '2026-08-01T00:02:00Z', coverage_complete: false,
+    }) })
+    const cells = wrapper.get('article').findAll('.pulse-cell')
+    expect(cells[0].classes()).toContain('health-unknown')
+    expect(cells[0].attributes('title')).toContain('尚未覆盖')
+    expect(cells[1].classes()).toContain('health-idle')
+    expect(cells[2].classes()).toContain('health-unknown')
+    expect(wrapper.get('.monitor-health-badge').text()).not.toBe('默认可用')
+    expect(summaries[0].text()).not.toContain('3–5s')
+  })
+
+  it('keeps low-sample errors with hidden counts out of the idle state', () => {
+    const failed = {
+      ...metrics(0), rpm: 0, tpm: 0, error_rate: 1, cache_rate: 0, idle_cache_rate: 0.93,
+      ttft: { sample_count: 0, p50_ms: null, p95_ms: null, avg_ms: null },
+    }
+    const unknown = { ...health, score: null }
+    const wrapper = mountMatrix({
+      showThroughput: false,
+      rows: [row({ metrics: failed, health: unknown, buckets: [
+        { bucket_start: '2026-08-01T00:00:00Z', metrics: failed, health: unknown },
+      ] })],
+    })
+    expect(wrapper.get('.pulse-cell').classes()).toContain('health-unknown')
+    expect(wrapper.get('.monitor-card-summary').text()).not.toMatch(/3–5s|93\.0%/)
+    expect(wrapper.get('.monitor-success-rate').text()).toBe('0.00%')
   })
 
   it('updates history health and tooltip score when the selected health metric changes', async () => {
