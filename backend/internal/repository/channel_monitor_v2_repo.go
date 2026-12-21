@@ -300,9 +300,7 @@ func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter ser
 	}
 	metrics := total.metric(minutes, admin)
 	applyIgnoredErrors(&metrics, ignoredTotal)
-	if metrics.NoTraffic {
-		metrics.IdleCacheRate = channelMonitorV2IdleCacheRate(cfg, configuredChannelMonitorV2GroupIDs(filter, cfg))
-	}
+	metrics.IdleCacheRate = channelMonitorV2IdleCacheRate(cfg, configuredChannelMonitorV2GroupIDs(filter, cfg))
 	if !admin {
 		cfg.UpdatedBy = nil
 	}
@@ -386,9 +384,7 @@ func (r *channelMonitorV2Repository) GetModels(ctx context.Context, filter servi
 		parts := strings.SplitN(key, "\x00", 2)
 		metrics := acc.metric(minutes, admin)
 		applyIgnoredErrors(&metrics, ignoredByPM[key])
-		if metrics.NoTraffic {
-			metrics.IdleCacheRate = idleRate
-		}
+		metrics.IdleCacheRate = idleRate
 		items = append(items, service.ChannelMonitorV2ModelRow{Platform: parts[0], Model: parts[1], Metrics: metrics, Health: service.ChannelMonitorV2HealthForWithThresholds(metrics, cfg.HealthThresholds)})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Metrics.RequestCount > items[j].Metrics.RequestCount })
@@ -500,8 +496,8 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 		}
 		metrics := acc.total.metric(minutes, admin)
 		applyIgnoredErrors(&metrics, ignoredByDim[key])
-		// Even a busy row can have empty history slots. Return only the
-		// default applicable to this row, never the full configuration map.
+		// Each row and its history share one display floor. Keep the measured
+		// cache rate intact for scoring and never return the full config map.
 		metrics.IdleCacheRate = idleRate
 		if key.groupID > 0 {
 			metrics.IdleCacheRate = channelMonitorV2IdleCacheRate(cfg, []int64{key.groupID})
@@ -644,7 +640,7 @@ func channelMonitorV2CatalogFilter(filter service.ChannelMonitorV2Filter) servic
 	return catalog
 }
 
-// A combined view has no measured traffic weights for averaging group defaults.
+// Only an unambiguous group scope has a configured display floor.
 func channelMonitorV2IdleCacheRate(cfg service.ChannelMonitorV2Config, groupIDs []int64) *float64 {
 	if len(groupIDs) == 1 {
 		if rate, ok := cfg.IdleCacheRates[groupIDs[0]]; ok {

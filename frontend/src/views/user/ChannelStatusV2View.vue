@@ -207,10 +207,10 @@
           :state="summary.idle ? 'healthy' : snapshot.health.error_rate"
         />
         <MetricCell
-          :label="t(summary.idle ? 'channelMonitorV2.idle.ttft' : 'channelMonitorV2.metrics.ttftP50')"
+          :label="t('channelMonitorV2.metrics.ttftP50')"
           :value="summary.ttft"
           :detail="summary.idle ? '' : latencyKpiSecondary(snapshot.metrics.ttft)"
-          :title="summary.idle ? t('channelMonitorV2.idle.note') : latencyDetail(snapshot.metrics.ttft)"
+          :title="summary.idle ? undefined : latencyDetail(snapshot.metrics.ttft)"
           :state="summary.idle ? 'healthy' : ttftCellState(snapshot.health.ttft, snapshot.metrics.ttft)"
         />
         <MetricCell
@@ -221,7 +221,7 @@
           :title="exactTps(snapshot.metrics.tpm)"
         />
         <MetricCell
-          :label="t(summary.idle ? 'channelMonitorV2.idle.cache' : 'channelMonitorV2.metrics.cacheRate')"
+          :label="t('channelMonitorV2.metrics.cacheRate')"
           :value="summary.cache"
           :detail="summary.idle ? '' : t('channelMonitorV2.metrics.cacheDetail')"
           :state="summary.idle ? 'healthy' : snapshot.health.cache || snapshot.health.overall"
@@ -251,6 +251,7 @@
         <MonitorTrendChart
           v-if="trendView === 'line'"
           :trend="snapshot?.trend || []"
+          :cache-minimum="snapshot?.metrics.idle_cache_rate"
           :coverage="snapshot?.coverage || null"
           :loading="loading && !snapshot"
         />
@@ -340,13 +341,10 @@
                   </td>
                   <td>
                     <span class="block">{{ row.display.ttft }}</span>
-                    <small class="text-xs text-gray-400">{{ row.display.idle ? t('channelMonitorV2.idle.ttft') : latencyDetail(row.metrics.ttft) }}</small>
+                    <small v-if="!row.display.idle" class="text-xs text-gray-400">{{ latencyDetail(row.metrics.ttft) }}</small>
                   </td>
                   <td v-if="showThroughput" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
-                  <td>
-                    {{ row.display.cache }}
-                    <small v-if="row.display.idle && row.metrics.idle_cache_rate != null" class="block text-xs text-gray-400">{{ t('channelMonitorV2.idle.cache') }}</small>
-                  </td>
+                  <td>{{ row.display.cache }}</td>
                   <td v-if="showThroughput">{{ formatRate(row.metrics.rpm) }}</td>
                 </tr>
               </tbody>

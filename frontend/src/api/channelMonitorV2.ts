@@ -36,6 +36,7 @@ export interface LatencyMetric {
 export interface MonitorMetric {
   /** Set before privacy redaction. A zero request_count alone is ambiguous. */
   no_traffic?: boolean
+  /** Group display minimum for live traffic and fallback for idle windows. */
   idle_cache_rate?: number
   success_requests: number
   error_requests: number

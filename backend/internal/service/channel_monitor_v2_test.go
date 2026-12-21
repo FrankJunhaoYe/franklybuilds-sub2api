@@ -556,7 +556,7 @@ func TestSnapshotRedactsPublicConfigPolicyFields(t *testing.T) {
 				IgnoredErrorCategories: []string{"timeout"},
 				UpdatedBy:              &updatedBy,
 			},
-			Metrics: ChannelMonitorV2Metric{RequestCount: 100, ErrorRate: 0.1, SuccessRate: 0.9, RPM: 5},
+			Metrics: ChannelMonitorV2Metric{RequestCount: 100, ErrorRate: 0.1, SuccessRate: 0.9, RPM: 5, CacheRate: 0.5, IdleCacheRate: new(0.8)},
 		},
 	}
 	repo.snap.Health = ChannelMonitorV2HealthFor(repo.snap.Metrics)
@@ -567,6 +567,8 @@ func TestSnapshotRedactsPublicConfigPolicyFields(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, snap.Config.GroupIDs)
 	require.Nil(t, snap.Config.IdleCacheRates)
+	require.Equal(t, new(0.8), snap.Metrics.IdleCacheRate)
+	require.Equal(t, 0.5, snap.Metrics.CacheRate)
 	require.Empty(t, snap.Config.IgnoredErrorCategories)
 	require.Nil(t, snap.Config.UpdatedBy)
 	require.Empty(t, snap.Config.Platforms[0].Models)

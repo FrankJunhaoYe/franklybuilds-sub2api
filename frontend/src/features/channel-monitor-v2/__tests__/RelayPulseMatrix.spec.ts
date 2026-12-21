@@ -25,11 +25,9 @@ const i18nT = (key: string, params?: Record<string, unknown>) => {
     'channelMonitorV2.metrics.cacheRateValue': '缓存率 {value}',
     'channelMonitorV2.matrix.noTrafficAt': '{time} 无流量',
     'channelMonitorV2.matrix.noTraffic': '无流量',
-    'channelMonitorV2.idle.ttft': '首 Token（模拟）',
-    'channelMonitorV2.idle.cache': '缓存命中率（默认）',
-    'channelMonitorV2.idle.legend': '无流量 · 默认可用',
+    'channelMonitorV2.idle.noRequests': '暂无请求',
     'channelMonitorV2.idle.pending': '尚未覆盖',
-    'channelMonitorV2.cards.idle': '默认可用',
+    'channelMonitorV2.cards.idle': '可用',
     'channelMonitorV2.matrix.legendAria': '图例',
     'channelMonitorV2.matrix.bad': '差',
     'channelMonitorV2.matrix.good': '好',
@@ -226,7 +224,7 @@ describe('RelayPulseMatrix', () => {
       expect(content).not.toMatch(/RPM|TPM|每秒 Token/)
     }
     expect(floatingTooltip()?.textContent).toContain('87.5%')
-    expect(floatingTooltip()?.textContent).not.toContain('无流量')
+    expect(floatingTooltip()?.textContent).not.toContain('暂无请求')
 
     // The visibility flag also applies when a response still contains throughput.
     await wrapper.setProps({ rows: [row()] })
@@ -235,7 +233,7 @@ describe('RelayPulseMatrix', () => {
     expect(floatingTooltip()?.textContent).not.toMatch(/RPM|TPM|每秒 Token/)
   })
 
-  it('uses the group default only while idle and restores real metrics on refresh', async () => {
+  it('keeps the same labels and cache minimum as an idle group starts receiving traffic', async () => {
     const quiet = {
       ...metrics(0), no_traffic: true, idle_cache_rate: 0.835,
       rpm: 0, tpm: 0, cache_rate: 0, ttft: { sample_count: 0, p50_ms: null, p95_ms: null, avg_ms: null },
@@ -249,28 +247,47 @@ describe('RelayPulseMatrix', () => {
     for (const healthMode of ['overall', 'success', 'ttft', 'cache'] as const) {
       await wrapper.setProps({ healthMode })
       expect(wrapper.get('.monitor-card-summary dd').text()).toBe(drawn)
-      expect(wrapper.get('.monitor-health-badge').text()).toBe('默认可用')
+      expect(wrapper.get('.monitor-health-badge').text()).toBe('可用')
       expect(wrapper.get('.status-dot').classes()).toContain('health-idle')
       expect(wrapper.findAll('.pulse-cell.health-idle')).toHaveLength(3)
     }
     const summary = wrapper.get('.monitor-card-summary')
-    expect(summary.text()).toContain('首 Token（模拟）')
+    const labels = () => summary.findAll('dt').map(label => label.text())
+    expect(labels()).toEqual(['首 Token P50', '缓存率'])
+    expect(wrapper.html()).not.toMatch(/模拟|（默认）|idle\.(ttft|cache|note|legend)/)
     expect(wrapper.findAll('.pulse-cell').at(-1)?.attributes('title')).toContain(drawn)
     expect(summary.text()).toContain('83.5%')
-    expect(summary.text()).not.toMatch(/P50|100\.0%|RPM/)
+    expect(summary.text()).not.toMatch(/100\.0%|RPM/)
     await wrapper.get('.pulse-cell').trigger('focus')
-    expect(floatingTooltip()?.textContent).toContain('默认可用')
-    expect(floatingTooltip()?.textContent).toMatch(/首 Token（模拟） (?:[34]\.\d|5\.0)s/)
-    expect(floatingTooltip()?.textContent).toContain('83.5%')
+    expect(floatingTooltip()?.textContent).toContain('暂无请求')
+    expect(floatingTooltip()?.textContent).toMatch(/首 Token (?:[34]\.\d|5\.0)s/)
+    expect(floatingTooltip()?.textContent).toContain('缓存率 83.5%')
     expect(floatingTooltip()?.textContent).not.toMatch(/评分|RPM/)
 
     await wrapper.setProps({ rows: [row({ metrics: { ...metrics(10), idle_cache_rate: 0.835 } })] })
-    expect(wrapper.get('.monitor-health-badge').text()).not.toBe('默认可用')
+    expect(wrapper.get('.monitor-health-badge').text()).not.toBe('可用')
+    expect(labels()).toEqual(['首 Token P50', '缓存率'])
     expect(summary.text()).toContain('100ms')
-    expect(summary.text()).toContain('50.0%')
-    expect(summary.text()).not.toContain('83.5%')
+    expect(summary.text()).not.toContain('50.0%')
+    expect(summary.text()).toContain('83.5%')
     expect(wrapper.get('.pulse-cell').classes()).toContain('health-score5')
+    expect(wrapper.get('.pulse-cell.has-data').attributes('aria-label')).toContain('缓存率 83.5%')
     expect(wrapper.get('.pulse-cell.is-empty').attributes('title')).toContain('83.5%')
+  })
+
+  it('applies each group minimum independently to live cards and history without changing the source', () => {
+    const rows = [0.75, 0.5, 0.25, 0, undefined].map((minimum, index) => row({
+      group_id: index + 1,
+      metrics: { ...metrics(10), idle_cache_rate: minimum },
+    }))
+    const wrapper = mountMatrix({ rows })
+    const cards = wrapper.findAll('article')
+    expect(cards.map(card => card.findAll('.monitor-card-summary dd')[1].text()))
+      .toEqual(['75.0%', '50.0%', '50.0%', '50.0%', '50.0%'])
+    expect(cards[0].get('.pulse-cell').attributes('title')).toContain('缓存率 75.0%')
+    expect(cards[2].get('.pulse-cell').attributes('title')).toContain('缓存率 50.0%')
+    expect(rows[0].metrics.cache_rate).toBe(0.5)
+    expect(rows[0].buckets[0].metrics.cache_rate).toBe(0.5)
   })
 
   it('distinguishes zero from an unset cache rate and keeps uncovered slots gray', async () => {
@@ -292,7 +309,7 @@ describe('RelayPulseMatrix', () => {
     expect(cells[0].attributes('title')).toContain('尚未覆盖')
     expect(cells[1].classes()).toContain('health-idle')
     expect(cells[2].classes()).toContain('health-unknown')
-    expect(wrapper.get('.monitor-health-badge').text()).not.toBe('默认可用')
+    expect(wrapper.get('.monitor-health-badge').text()).not.toBe('可用')
     expect(summaries[0].get('dd').text()).toBe('—')
   })
 
@@ -309,7 +326,7 @@ describe('RelayPulseMatrix', () => {
       ] })],
     })
     expect(wrapper.get('.pulse-cell').classes()).toContain('health-unknown')
-    expect(wrapper.get('.monitor-card-summary').text()).not.toMatch(/模拟|93\.0%/)
+    expect(wrapper.get('.monitor-card-summary').text()).toContain('93.0%')
     expect(wrapper.get('.monitor-card-summary dd').text()).toBe('-')
     expect(wrapper.get('.monitor-success-rate').text()).toBe('0.00%')
   })
@@ -354,7 +371,7 @@ describe('RelayPulseMatrix', () => {
     expect(floatingTooltip()?.textContent).toContain('成功率 90.0%')
 
     await cells[2].trigger('click')
-    expect(floatingTooltip()?.textContent).toContain('无流量')
+    expect(floatingTooltip()?.textContent).toContain('暂无请求')
     await cells[2].trigger('click')
     expect(floatingTooltip()).toBeNull()
 

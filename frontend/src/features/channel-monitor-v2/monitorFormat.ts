@@ -88,6 +88,11 @@ export function idleTtft(channel: string, bucketStartMs: number): string {
   return formatMonitorMs(3000 + ((hash >>> 0) % 21) * 100)
 }
 
+/** Apply the group's display minimum without changing the observation or its health score. */
+export function displayCacheRate(measured: number, minimum?: number): number {
+  return minimum == null ? measured : Math.max(measured, minimum)
+}
+
 export function monitorMetricDisplay(metrics: MonitorMetric, coverage: MonitorCoverage, channel: string) {
   // A hidden count, a missing first token and a low sample count can all
   // occur with live requests. Only the server can identify a quiet window.
@@ -95,7 +100,7 @@ export function monitorMetricDisplay(metrics: MonitorMetric, coverage: MonitorCo
   const idle = metrics.no_traffic === true && coverage.coverage_complete
     && through > Date.parse(coverage.requested_start)
   if (metrics.no_traffic && !idle) return { idle: false, ttft: '—', cache: '—', success: '—' }
-  const cache = idle ? metrics.idle_cache_rate : metrics.cache_rate
+  const cache = idle ? metrics.idle_cache_rate : displayCacheRate(metrics.cache_rate, metrics.idle_cache_rate)
   // data_through is exclusive. At an exact boundary use the last covered block.
   const step = Math.max(60, coverage.bucket_seconds) * 1000
   const latestStart = Math.floor((through - 1) / step) * step
