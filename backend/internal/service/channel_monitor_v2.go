@@ -93,8 +93,8 @@ type ChannelMonitorV2Filter struct {
 }
 
 type ChannelMonitorV2Metric struct {
-	// Computed before volume redaction. An idle group can have a display
-	// default, which must never enter CacheRate or the health calculation.
+	// NoTraffic is computed before volume redaction. A single group's
+	// display minimum stays separate from CacheRate and the health calculation.
 	NoTraffic                bool                    `json:"no_traffic,omitempty"`
 	IdleCacheRate            *float64                `json:"idle_cache_rate,omitempty"`
 	SuccessRequests          int64                   `json:"success_requests"`

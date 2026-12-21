@@ -61,7 +61,7 @@
           <span
             class="monitor-health-badge inline-flex max-w-[42%] shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium leading-tight"
             :class="badgeClass(entry.state)"
-            :title="entry.display.idle ? t('channelMonitorV2.idle.note') : t('channelMonitorV2.matrix.scoreLine', { score: formatScore(entry.row.health) })"
+            :title="entry.display.idle ? t('channelMonitorV2.idle.noRequests') : t('channelMonitorV2.matrix.scoreLine', { score: formatScore(entry.row.health) })"
           >
             <i :class="['status-dot', entry.display.idle ? 'health-idle' : cellClass(entry.row.health, entry.row.metrics.request_count)]" aria-hidden="true"></i>
             <span class="monitor-card-name">{{ t(`channelMonitorV2.cards.${entry.state}`) }}</span>
@@ -70,12 +70,12 @@
 
         <div class="monitor-card-summary mt-5 flex flex-1 flex-col">
           <dl class="grid grid-cols-2 gap-2">
-            <div class="min-w-0 rounded-xl bg-gray-50 px-3 py-2.5 dark:bg-dark-900/50" :title="entry.display.idle ? t('channelMonitorV2.idle.note') : latencyPrivacy(entry.row.metrics.ttft)">
-              <dt class="monitor-card-name text-[11px] text-gray-500 dark:text-gray-400">{{ t(entry.display.idle ? 'channelMonitorV2.idle.ttft' : 'channelMonitorV2.metrics.ttftP50') }}</dt>
+            <div class="min-w-0 rounded-xl bg-gray-50 px-3 py-2.5 dark:bg-dark-900/50" :title="entry.display.idle ? undefined : latencyPrivacy(entry.row.metrics.ttft)">
+              <dt class="monitor-card-name text-[11px] text-gray-500 dark:text-gray-400">{{ t('channelMonitorV2.metrics.ttftP50') }}</dt>
               <dd class="mt-1 text-lg font-semibold tabular-nums text-gray-900 dark:text-gray-100">{{ entry.display.ttft }}</dd>
             </div>
             <div class="min-w-0 rounded-xl bg-gray-50 px-3 py-2.5 dark:bg-dark-900/50">
-              <dt class="monitor-card-name text-[11px] text-gray-500 dark:text-gray-400">{{ t(entry.display.idle ? 'channelMonitorV2.idle.cache' : 'channelMonitorV2.metrics.cacheRate') }}</dt>
+              <dt class="monitor-card-name text-[11px] text-gray-500 dark:text-gray-400">{{ t('channelMonitorV2.metrics.cacheRate') }}</dt>
               <dd class="mt-1 text-lg font-semibold tabular-nums text-gray-900 dark:text-gray-100">{{ entry.display.cache }}</dd>
             </div>
           </dl>
@@ -185,7 +185,7 @@
     <div class="mt-4 flex flex-wrap items-center justify-between gap-3 text-[11px] text-gray-500 dark:text-gray-400">
       <div class="flex flex-wrap gap-x-4 gap-y-2" :aria-label="t('channelMonitorV2.matrix.legendAria')">
         <span class="inline-flex items-center gap-1.5"><i class="status-dot health-score10" aria-hidden="true"></i>{{ t('channelMonitorV2.matrix.healthyLegend') }}</span>
-        <span class="inline-flex items-center gap-1.5"><i class="status-dot health-idle" aria-hidden="true"></i>{{ t('channelMonitorV2.idle.legend') }}</span>
+        <span class="inline-flex items-center gap-1.5"><i class="status-dot health-idle" aria-hidden="true"></i>{{ t('channelMonitorV2.idle.noRequests') }}</span>
         <span class="inline-flex items-center gap-1.5"><i class="status-dot health-score6" aria-hidden="true"></i>{{ t('channelMonitorV2.matrix.warningLegend') }}</span>
         <span class="inline-flex items-center gap-1.5"><i class="status-dot health-score2" aria-hidden="true"></i>{{ t('channelMonitorV2.matrix.criticalLegend') }}</span>
         <span class="inline-flex items-center gap-1.5"><i class="status-dot health-unknown" aria-hidden="true"></i>{{ t('channelMonitorV2.matrix.unknownLegend') }}</span>
@@ -233,6 +233,7 @@ import MonitorSections from '@/components/user/monitor/MonitorSections.vue'
 import ProviderIcon from '@/components/user/monitor/ProviderIcon.vue'
 import { platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 import {
+  displayCacheRate,
   formatLatencyPrivacy,
   formatMonitorMs,
   formatMonitorPercent,
@@ -360,7 +361,7 @@ const alignedRows = computed(() => {
       if (bucket.metrics.no_traffic) continue
       const key = new Date(bucket.bucket_start).toISOString()
       const index = indexByStart.get(key)
-      if (index != null) slots[index] = { start: starts[index], bucket }
+      if (index != null) slots[index] = { start: starts[index], bucket, idleCacheRate: row.metrics.idle_cache_rate }
     }
     const display = monitorMetricDisplay(row.metrics, props.coverage, channel)
     const state = display.idle ? 'idle' as const : healthState(row.health, row.metrics.request_count)
@@ -446,7 +447,7 @@ function formatScore(health: MonitorHealth): string {
   return `${Math.round(score)}`
 }
 
-function bucketTooltipLines(bucket: MonitorMatrixBucket): string[] {
+function bucketTooltipLines(bucket: MonitorMatrixBucket, cacheMinimum?: number): string[] {
   const metrics = bucket.metrics
   const lines = [
     formatBucketRange(bucket.bucket_start),
@@ -458,7 +459,7 @@ function bucketTooltipLines(bucket: MonitorMatrixBucket): string[] {
     lines.push(t('channelMonitorV2.metrics.tpsValue', { value: formatTps(metrics.tpm) }))
   }
   lines.push(
-    t('channelMonitorV2.metrics.cacheRateValue', { value: formatPercent(metrics.cache_rate) }),
+    t('channelMonitorV2.metrics.cacheRateValue', { value: formatPercent(displayCacheRate(metrics.cache_rate, cacheMinimum)) }),
     t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(metrics.error_rate) }),
   )
   if (props.showThroughput) {
@@ -468,14 +469,14 @@ function bucketTooltipLines(bucket: MonitorMatrixBucket): string[] {
   return lines
 }
 function slotTooltipLines(slot: AlignedSlot): string[] {
-  if (slot.bucket) return bucketTooltipLines(slot.bucket)
+  if (slot.bucket) return bucketTooltipLines(slot.bucket, slot.idleCacheRate)
   const range = formatBucketRange(slot.start)
   if (!slot.idleTtft) return [range, t('channelMonitorV2.idle.pending')]
   return [
     range,
-    t('channelMonitorV2.idle.legend'),
-    `${t('channelMonitorV2.idle.ttft')} ${slot.idleTtft}`,
-    `${t('channelMonitorV2.idle.cache')} ${slot.idleCacheRate == null ? '—' : formatPercent(slot.idleCacheRate)}`,
+    t('channelMonitorV2.idle.noRequests'),
+    t('channelMonitorV2.metrics.ttftValue', { value: slot.idleTtft }),
+    t('channelMonitorV2.metrics.cacheRateValue', { value: slot.idleCacheRate == null ? '—' : formatPercent(slot.idleCacheRate) }),
   ]
 }
 
