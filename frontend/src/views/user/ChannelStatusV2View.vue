@@ -201,8 +201,8 @@
         :aria-label="t('channelMonitorV2.summaryAria')"
       >
         <MetricCell
-          :label="t(summary.idle ? 'channelMonitorV2.cards.title' : 'channelMonitorV2.metrics.successRate')"
-          :value="summary.idle ? t('channelMonitorV2.cards.idle') : summary.success"
+          :label="t('channelMonitorV2.metrics.successRate')"
+          :value="summary.success"
           :detail="summary.successDetail"
           :state="summary.idle ? 'healthy' : snapshot.health.error_rate"
         />
@@ -335,7 +335,7 @@
                     </div>
                   </td>
                   <td>
-                    <span class="block">{{ row.display.idle ? t('channelMonitorV2.idle.noRequests') : row.display.success }}</span>
+                    <span class="block">{{ row.display.success }}</span>
                     <small v-if="row.display.idle" class="text-xs text-emerald-600 dark:text-emerald-400">{{ t('channelMonitorV2.cards.idle') }}</small>
                     <small v-else-if="!row.metrics.no_traffic" class="text-xs text-gray-400">{{ t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(row.metrics.error_rate) }) }}</small>
                   </td>
@@ -591,7 +591,7 @@ const summary = computed(() => {
   const channel = singleGroupId.value ?? only?.group_id ?? (only ? `${only.platform}:${only.model ?? ''}` : 'overall')
   const display = monitorMetricDisplay(metrics, coverage, String(channel))
   const successDetail = metrics.no_traffic
-    ? t(display.idle ? 'channelMonitorV2.idle.noRequests' : 'channelMonitorV2.idle.pending')
+    ? (display.idle ? '' : t('channelMonitorV2.idle.pending'))
     : t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(metrics.error_rate) })
   return { ...display, successDetail }
 })
