@@ -77,6 +77,9 @@ export function formatMonitorSuccessRateFromError(errorRate: number): string {
   return formatMonitorPercent(1 - (errorRate || 0))
 }
 
+// Display only for covered intervals with no traffic. Never use a hidden count to infer this.
+export const IDLE_SUCCESS_RATE = '100%'
+
 // Seed the display-only draw with the channel and bucket, so redraws, zoom
 // and refreshes agree on the same value. There are 21 tenths from 3.0 to 5.0.
 export function idleTtft(channel: string, bucketStartMs: number): string {
@@ -108,7 +111,7 @@ export function monitorMetricDisplay(metrics: MonitorMetric, coverage: MonitorCo
     idle,
     ttft: idle ? idleTtft(channel, latestStart) : formatMonitorMs(metrics.ttft.p50_ms),
     cache: cache == null ? '—' : formatMonitorPercent(cache),
-    success: idle ? '—' : formatMonitorSuccessRateFromError(metrics.error_rate),
+    success: idle ? IDLE_SUCCESS_RATE : formatMonitorSuccessRateFromError(metrics.error_rate),
   }
 }
 

@@ -92,10 +92,7 @@
           <div class="mt-auto pt-4">
             <div class="flex flex-wrap items-end justify-between gap-2 border-t border-gray-100 pt-4 dark:border-dark-700">
               <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('channelMonitorV2.metrics.successRate') }}</span>
-              <span v-if="entry.display.idle" class="text-sm leading-[26px] text-gray-500 dark:text-gray-400">
-                {{ t('channelMonitorV2.idle.noRequests') }}
-              </span>
-              <strong v-else class="monitor-success-rate text-[26px] font-semibold leading-none tracking-tight tabular-nums text-gray-900 dark:text-gray-100">
+              <strong class="monitor-success-rate text-[26px] font-semibold leading-none tracking-tight tabular-nums text-gray-900 dark:text-gray-100">
                 {{ entry.display.success }}
               </strong>
             </div>
@@ -240,6 +237,7 @@ import {
   formatMonitorSuccessRateFromError,
   formatMonitorThroughput,
   formatMonitorTokensPerSecond,
+  IDLE_SUCCESS_RATE,
   idleTtft,
   monitorMetricDisplay,
   tokensPerSecondFromTpm,
@@ -475,6 +473,7 @@ function slotTooltipLines(slot: AlignedSlot): string[] {
   return [
     range,
     t('channelMonitorV2.idle.noRequests'),
+    t('channelMonitorV2.metrics.successRateValue', { value: IDLE_SUCCESS_RATE }),
     t('channelMonitorV2.metrics.ttftValue', { value: slot.idleTtft }),
     t('channelMonitorV2.metrics.cacheRateValue', { value: slot.idleCacheRate == null ? '—' : formatPercent(slot.idleCacheRate) }),
   ]
