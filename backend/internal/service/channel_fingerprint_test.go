@@ -44,6 +44,23 @@ data: {"type":"message_stop"}
 	require.Equal(t, "33, 82, 105, 4", result.ResponseText)
 }
 
+func TestChannelFingerprintNativeAnthropicErrorLeavesAccountAlone(t *testing.T) {
+	account := anthropicProtocolCNAccount(314, PlatformKimi, map[string]any{
+		"base_url": "https://api.moonshot.cn/anthropic",
+	})
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		svc, upstream := adaptiveCNAccountTestService(account, newJSONResponse(status, "unavailable"))
+		ctx := context.WithValue(context.Background(), fingerprintProbeKey{}, "default")
+		result, err := svc.runBackground(ctx, account.ID, "kimi-k2.5", "fingerprint prompt")
+		require.NoError(t, err)
+		require.Equal(t, "failed", result.Status)
+		require.Len(t, upstream.requests, 1)
+		require.Equal(t, "fingerprint prompt", gjson.GetBytes(upstream.lastBody, "messages.0.content.0.text").String())
+		require.EqualValues(t, fingerprintMaxTokens, gjson.GetBytes(upstream.lastBody, "max_tokens").Int())
+		require.Zero(t, svc.accountRepo.(*openAIAccountTestRepo).setErrorID)
+	}
+}
+
 func TestChannelFingerprintMatch(t *testing.T) {
 	ranking := []lmfpd.AnalysisResult{{Model: "claude-sonnet-4.6"}, {Model: "claude-sonnet-5"}}
 	for _, tc := range []struct {
