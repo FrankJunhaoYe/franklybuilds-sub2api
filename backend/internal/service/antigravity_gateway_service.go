@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const (
@@ -435,6 +436,9 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 		requestBody, err = s.buildGeminiTestRequestWithPrompt(projectID, mappedModel, prompt)
 	} else {
 		requestBody, err = s.buildClaudeTestRequest(projectID, mappedModel, prompt)
+	}
+	if err == nil && isFingerprintProbe(ctx) {
+		requestBody, err = sjson.SetBytes(requestBody, "request.generationConfig.maxOutputTokens", fingerprintMaxTokens)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("构建请求失败: %w", err)

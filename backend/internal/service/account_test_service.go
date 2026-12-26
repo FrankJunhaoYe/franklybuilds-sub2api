@@ -678,6 +678,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
+	allowFingerprintOutput(ctx, payload)
 	payloadBytes, _ := json.Marshal(payload)
 
 	// Send test_start event
@@ -737,6 +738,7 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
+	allowFingerprintOutput(ctx, payload)
 	payloadBytes, _ := json.Marshal(payload)
 	vertexBody, err := buildVertexAnthropicRequestBody(payloadBytes)
 	if err != nil {
@@ -828,7 +830,9 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 	c.Writer.Flush()
 
 	// Create a minimal Bedrock-compatible payload (no stream, no cache_control)
-	bedrockBody, _ := json.Marshal(buildBedrockTestPayload(testModelID, prompt))
+	payload := buildBedrockTestPayload(testModelID, prompt)
+	allowFingerprintOutput(ctx, payload)
+	bedrockBody, _ := json.Marshal(payload)
 
 	// Use non-streaming endpoint (response is standard Claude JSON)
 	apiURL := BuildBedrockURL(region, testModelID, false)
@@ -3474,8 +3478,8 @@ func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID in
 const qualityQuestionKey = "scheduled_quality_question"
 
 func accountProbeReasoningEffort(ctx context.Context, account *Account, model string) string {
-	effort, _ := ctx.Value(candyReasoningEffortKey{}).(string)
-	if effort == "" {
+	effort, _ := ctx.Value(fingerprintProbeKey{}).(string)
+	if effort == "" || effort == "default" {
 		return ""
 	}
 	if account.IsOpenAI() && isOpenAICodexReasoningGPTModel(model) {

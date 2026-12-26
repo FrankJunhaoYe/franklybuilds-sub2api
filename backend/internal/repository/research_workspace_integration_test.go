@@ -437,6 +437,32 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	require.NoError(t, store.Grant(ctx, owner.ID, space.ID, workspace.GrantInput{
 		UserID: memberID, Amount: 1, Schedule: "monthly",
 	}))
+	ownerOverview, err = store.Overview(ctx, owner.ID, space.ID)
+	require.NoError(t, err)
+	require.Len(t, ownerOverview.Grants, 1)
+	grant := ownerOverview.Grants[0]
+	deleteHistory := func(id, allocation int64, asOwner bool) int {
+		t.Helper()
+		path := fmt.Sprintf("/research-workspaces/%d/allocations/%d/history", id, allocation)
+		req := httptest.NewRequestWithContext(ctx, http.MethodDelete, path, nil)
+		if asOwner {
+			req.Header.Set("Test-Owner", "true")
+		}
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		return out.Code
+	}
+	require.Equal(t, http.StatusBadRequest, deleteHistory(space.ID, 0, true))
+	require.Equal(t, http.StatusNotFound, deleteHistory(space.ID, grant.ID, false))
+	require.Equal(t, http.StatusNotFound, deleteHistory(space.ID, grant.ID+1, true))
+	require.Equal(t, http.StatusConflict, deleteHistory(space.ID, grant.ID, true))
+	require.NoError(t, store.Reclaim(ctx, owner.ID, space.ID, grant.ID))
+	require.Equal(t, http.StatusConflict, deleteHistory(space.ID, grant.ID, true), "keep control of active schedules")
+	require.NoError(t, store.CancelRule(ctx, owner.ID, space.ID, grant.RuleID))
+	require.Equal(t, http.StatusOK, deleteHistory(space.ID, grant.ID, true))
+	require.NoError(t, store.Grant(ctx, owner.ID, space.ID, workspace.GrantInput{
+		UserID: memberID, Amount: 1, Schedule: "monthly",
+	}))
 	require.ErrorIs(t, store.DeleteMember(ctx, other.ID, space.ID, memberID), workspace.ErrNotFound)
 	rec = request(http.MethodDelete, memberDeletePath, service.RoleAdmin, service.AuditAuthMethodJWT)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -466,6 +492,15 @@ func TestResearchWorkspaceMemberLifecycleAndBilling(t *testing.T) {
 	require.Equal(t, 3.0, ownerOverview.Used, "removing a member preserves historical spending")
 	require.Len(t, ownerOverview.Grants, 1)
 	require.Zero(t, ownerOverview.Grants[0].Available, "unused grants are reclaimed")
+	require.True(t, ownerOverview.Grants[0].Cancelled)
+	grant = ownerOverview.Grants[0]
+	require.Equal(t, http.StatusOK, deleteHistory(space.ID, grant.ID, true))
+	require.Equal(t, http.StatusOK, deleteHistory(space.ID, grant.ID, true), "retry safely")
+	afterDelete, err := store.Overview(ctx, owner.ID, space.ID)
+	require.NoError(t, err)
+	require.Empty(t, afterDelete.Grants)
+	require.Equal(t, ownerOverview.Used, afterDelete.Used)
+	require.Equal(t, ownerOverview.OwnerBalance, afterDelete.OwnerBalance)
 	history, err := store.Usage(ctx, owner.ID, space.ID, memberID, 0, "")
 	require.NoError(t, err)
 	require.Len(t, history, 1)

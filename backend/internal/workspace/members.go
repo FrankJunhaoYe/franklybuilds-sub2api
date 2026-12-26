@@ -386,7 +386,8 @@ func grantsForMonth(ctx context.Context, tx *sql.Tx, id int64, p periods) ([]Gra
 			a.amount,a.amount-a.spent-a.reclaimed,a.period_start <= $3::date,r.cancelled
 		FROM research_grant_allocations a JOIN research_grant_rules r ON r.id=a.rule_id
 		JOIN research_members m USING(workspace_id,user_id)
-		WHERE r.workspace_id=$1 AND a.period_start >= $2::date AND a.period_start < $2::date + INTERVAL '1 month'
+		WHERE r.workspace_id=$1 AND a.history_deleted_at IS NULL
+			AND a.period_start >= $2::date AND a.period_start < $2::date + INTERVAL '1 month'
 		ORDER BY a.period_start DESC,a.id DESC
 	`, id, p.month, p.day)
 	if err != nil {

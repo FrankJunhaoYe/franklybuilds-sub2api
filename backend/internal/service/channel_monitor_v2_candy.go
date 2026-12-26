@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
@@ -21,31 +22,35 @@ const (
 	ChannelMonitorV2CandyRetention      = 24 * time.Hour
 )
 
+// Keep the original candy_* configuration and API fields across upgrades.
 type ChannelMonitorV2CandyProbe struct {
 	GroupID         int64  `json:"group_id"`
 	Enabled         bool   `json:"enabled"`
 	Model           string `json:"model"`
+	ReferenceModel  string `json:"reference_model,omitempty"`
 	ReasoningEffort string `json:"reasoning_effort"`
 	IntervalMinutes int    `json:"interval_minutes"`
 }
 
 func (p ChannelMonitorV2CandyProbe) key() string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("candy-v2:%s:%s:%d", p.Model, p.ReasoningEffort, p.IntervalMinutes))))
+	// Never reinterpret old logic answers as model fingerprints.
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("dubias-v1:%q:%q:%s:%d", p.Model, p.expectedFingerprint(), p.ReasoningEffort, p.IntervalMinutes))))
 }
 
 type ChannelMonitorV2CandyResult struct {
-	ID            int64     `json:"-"`
-	GroupID       int64     `json:"-"`
-	ConfigKey     string    `json:"-"`
-	CheckedAt     time.Time `json:"checked_at"`
-	Verdict       string    `json:"verdict"`
-	LatencyMs     int64     `json:"latency_ms"`
-	AnswerPreview string    `json:"answer_preview,omitempty"`
-	Reason        string    `json:"reason,omitempty"`
+	ID               int64     `json:"-"`
+	GroupID          int64     `json:"-"`
+	ConfigKey        string    `json:"-"`
+	CheckedAt        time.Time `json:"checked_at"`
+	Verdict          string    `json:"verdict"`
+	LatencyMs        int64     `json:"latency_ms"`
+	FingerprintModel string    `json:"fingerprint_model,omitempty"`
+	Reason           string    `json:"reason,omitempty"`
 }
 
 type ChannelMonitorV2CandyHistory struct {
 	Model           string                        `json:"model"`
+	ReferenceModel  string                        `json:"reference_model,omitempty"`
 	ReasoningEffort string                        `json:"reasoning_effort"`
 	IntervalMinutes int                           `json:"interval_minutes"`
 	HistoryLimit    int                           `json:"history_limit"`
@@ -66,6 +71,7 @@ type ChannelMonitorV2CandyRepository interface {
 }
 
 type ChannelMonitorV2CandyService struct {
+	library  channelFingerprintLibrary
 	config   ChannelMonitorV2Repository
 	repo     ChannelMonitorV2CandyRepository
 	groups   GroupRepository
@@ -93,7 +99,7 @@ func normalizeChannelMonitorV2CandyHistoryLimit(limit int) (int, error) {
 		return ChannelMonitorV2CandyHistoryDefault, nil
 	}
 	if limit < ChannelMonitorV2CandyHistoryMin || limit > ChannelMonitorV2CandyHistoryMax {
-		return 0, fmt.Errorf("%w: candy history limit must be %d-%d", ErrChannelMonitorV2InvalidConfig, ChannelMonitorV2CandyHistoryMin, ChannelMonitorV2CandyHistoryMax)
+		return 0, fmt.Errorf("%w: fingerprint history limit must be %d-%d", ErrChannelMonitorV2InvalidConfig, ChannelMonitorV2CandyHistoryMin, ChannelMonitorV2CandyHistoryMax)
 	}
 	return limit, nil
 }
@@ -110,17 +116,21 @@ func EffectiveChannelMonitorV2CandyHistoryLimit(limit int) int {
 
 func normalizeChannelMonitorV2CandyProbes(probes []ChannelMonitorV2CandyProbe) error {
 	if len(probes) > channelCandyMaxProbes {
-		return fmt.Errorf("%w: at most %d candy probes", ErrChannelMonitorV2InvalidConfig, channelCandyMaxProbes)
+		return fmt.Errorf("%w: at most %d fingerprint probes", ErrChannelMonitorV2InvalidConfig, channelCandyMaxProbes)
 	}
 	seen := map[string]bool{}
 	for i := range probes {
 		p := &probes[i]
 		if p.GroupID <= 0 {
-			return fmt.Errorf("%w: invalid candy group", ErrChannelMonitorV2InvalidConfig)
+			return fmt.Errorf("%w: invalid fingerprint group", ErrChannelMonitorV2InvalidConfig)
 		}
 		p.Model = strings.TrimSpace(p.Model)
+		p.ReferenceModel = strings.TrimSpace(p.ReferenceModel)
+		if len(p.ReferenceModel) > 100 || p.expectedFingerprint() == "" {
+			return fmt.Errorf("%w: invalid fingerprint reference model", ErrChannelMonitorV2InvalidConfig)
+		}
 		if p.Model == "" || len(p.Model) > 100 {
-			return fmt.Errorf("%w: candy model is required (maximum 100 bytes)", ErrChannelMonitorV2InvalidConfig)
+			return fmt.Errorf("%w: fingerprint model is required (maximum 100 bytes)", ErrChannelMonitorV2InvalidConfig)
 		}
 		if p.ReasoningEffort == "" {
 			p.ReasoningEffort = "default"
@@ -129,17 +139,17 @@ func normalizeChannelMonitorV2CandyProbes(probes []ChannelMonitorV2CandyProbe) e
 		switch p.ReasoningEffort {
 		case "default", "minimal", "low", "medium", "high", "xhigh":
 		default:
-			return fmt.Errorf("%w: invalid candy reasoning effort", ErrChannelMonitorV2InvalidConfig)
+			return fmt.Errorf("%w: invalid fingerprint reasoning effort", ErrChannelMonitorV2InvalidConfig)
 		}
 		if seen[candyProbeIdentity(*p)] {
-			return fmt.Errorf("%w: duplicate candy model %q for group %d", ErrChannelMonitorV2InvalidConfig, p.Model, p.GroupID)
+			return fmt.Errorf("%w: duplicate fingerprint model %q for group %d", ErrChannelMonitorV2InvalidConfig, p.Model, p.GroupID)
 		}
 		seen[candyProbeIdentity(*p)] = true
 		if p.IntervalMinutes == 0 {
 			p.IntervalMinutes = 1
 		}
 		if p.IntervalMinutes < 1 || p.IntervalMinutes > 1440 {
-			return fmt.Errorf("%w: candy interval must be 1-1440 minutes", ErrChannelMonitorV2InvalidConfig)
+			return fmt.Errorf("%w: fingerprint interval must be 1-1440 minutes", ErrChannelMonitorV2InvalidConfig)
 		}
 	}
 	return nil
@@ -149,7 +159,7 @@ func (s *ChannelMonitorV2CandyService) validateGroups(ctx context.Context, probe
 	for _, p := range probes {
 		group, err := s.groups.GetByIDLite(ctx, p.GroupID)
 		if err != nil || group == nil {
-			return fmt.Errorf("%w: candy group %d is unavailable", ErrChannelMonitorV2InvalidConfig, p.GroupID)
+			return fmt.Errorf("%w: fingerprint group %d is unavailable", ErrChannelMonitorV2InvalidConfig, p.GroupID)
 		}
 	}
 	return nil
@@ -175,7 +185,7 @@ func (s *ChannelMonitorV2CandyService) RunDue(ctx context.Context, now time.Time
 	pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := s.repo.PruneCandyHistory(pruneCtx, now); err != nil {
-		logger.LegacyPrintf("service.channel_monitor_v2", "candy retention failed: %v", err)
+		logger.LegacyPrintf("service.channel_monitor_v2", "fingerprint retention failed: %v", err)
 	}
 	if s.settings == nil || !s.settings.GetChannelMonitorRuntime(pruneCtx).PassiveAggregationAllowed() {
 		return
@@ -234,7 +244,7 @@ func (s *ChannelMonitorV2CandyService) runOne(ctx context.Context, probe Channel
 	slot := tick.UTC().Truncate(time.Duration(probe.IntervalMinutes) * time.Minute)
 	id, err := s.repo.ClaimCandyProbe(runCtx, probe, probe.key(), slot, cfg.Version)
 	if err != nil {
-		logger.LegacyPrintf("service.channel_monitor_v2", "candy claim group=%d model=%s failed: %v", probe.GroupID, probe.Model, err)
+		logger.LegacyPrintf("service.channel_monitor_v2", "fingerprint claim group=%d model=%s failed: %v", probe.GroupID, probe.Model, err)
 		return
 	}
 	if id == 0 {
@@ -242,6 +252,7 @@ func (s *ChannelMonitorV2CandyService) runOne(ctx context.Context, probe Channel
 	}
 	result := ChannelMonitorV2CandyResult{ID: id, GroupID: probe.GroupID, ConfigKey: probe.key(), CheckedAt: s.now(), Verdict: "error", Reason: "interrupted"}
 	defer func() {
+		result.LatencyMs = s.now().Sub(result.CheckedAt).Milliseconds()
 		if recover() != nil {
 			result.Verdict = "error"
 			result.Reason = "probe_failed"
@@ -249,11 +260,30 @@ func (s *ChannelMonitorV2CandyService) runOne(ctx context.Context, probe Channel
 		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := s.repo.FinishCandyProbe(saveCtx, result); err != nil {
-			logger.LegacyPrintf("service.channel_monitor_v2", "candy save group=%d failed: %v", probe.GroupID, err)
+			logger.LegacyPrintf("service.channel_monitor_v2", "fingerprint save group=%d failed: %v", probe.GroupID, err)
 		}
 	}()
-	sample, err := s.probeGroup(runCtx, group, probe)
-	result.LatencyMs = s.now().Sub(result.CheckedAt).Milliseconds()
+	expected := probe.expectedFingerprint()
+	detector, supported := s.library.get(runCtx, expected)
+	if runCtx.Err() != nil {
+		result.Reason = "timeout"
+		return
+	}
+	if detector == nil {
+		result.Reason = "library_unavailable"
+		return
+	}
+	if !supported {
+		result.Verdict, result.Reason = "inconclusive", "unknown_model"
+		return
+	}
+	challenges, err := lmfpd.GenerateChallenges(1)
+	if err != nil {
+		result.Reason = "probe_failed"
+		return
+	}
+	challenge := challenges[0]
+	sample, err := s.probeGroup(runCtx, group, probe, challenge.Prompt)
 	if runCtx.Err() != nil {
 		result.Reason = "timeout"
 		return
@@ -262,23 +292,16 @@ func (s *ChannelMonitorV2CandyService) runOne(ctx context.Context, probe Channel
 		result.Reason = "probe_failed"
 		return
 	}
-	answer := strings.TrimSpace(sample.ResponseText)
-	preview := []rune(answer)
-	result.AnswerPreview = string(preview[:min(len(preview), 512)])
-	if answer == "" {
-		result.Reason = "empty_answer"
+	analysis, err := detector.Analyze([]lmfpd.Output{{Text: sample.ResponseText, ExpectedCount: challenge.ExpectedCount}}, false)
+	if err != nil || analysis == nil {
+		result.Reason = "analysis_failed"
 		return
 	}
-	result.Reason = ""
-	result.Verdict = "incorrect"
-	if CandyAnswerCorrect(answer) {
-		result.Verdict = "correct"
-	}
+	s.library.rememberModels(detector, analysis.Results)
+	result.matchFingerprint(expected, analysis)
 }
 
-type candyReasoningEffortKey struct{}
-
-func (s *ChannelMonitorV2CandyService) probeGroup(ctx context.Context, group *Group, probe ChannelMonitorV2CandyProbe) (*ScheduledTestResult, error) {
+func (s *ChannelMonitorV2CandyService) probeGroup(ctx context.Context, group *Group, probe ChannelMonitorV2CandyProbe, prompt string) (*ScheduledTestResult, error) {
 	platform, model := group.Platform, probe.Model
 	if platform == PlatformComposite {
 		decision, matched, err := s.gateway.resolveCompositeRouteDecision(ctx, group, model, CompositeRouteEndpointAny)
@@ -316,10 +339,8 @@ func (s *ChannelMonitorV2CandyService) probeGroup(ctx context.Context, group *Gr
 	if !slices.Contains(selection.Account.GroupIDs, group.ID) {
 		return nil, ErrNoAvailableAccounts
 	}
-	if probe.ReasoningEffort != "default" {
-		ctx = context.WithValue(ctx, candyReasoningEffortKey{}, probe.ReasoningEffort)
-	}
-	return s.tests.runBackground(ctx, selection.Account.ID, model, channelMonitorCandyPrompt)
+	ctx = context.WithValue(ctx, fingerprintProbeKey{}, probe.ReasoningEffort)
+	return s.tests.runBackground(ctx, selection.Account.ID, model, prompt)
 }
 
 func (s *ChannelMonitorV2CandyService) attachHistory(ctx context.Context, matrix *ChannelMonitorV2Matrix, cfg *ChannelMonitorV2Config, admin bool) error {
@@ -361,8 +382,11 @@ func (s *ChannelMonitorV2CandyService) attachHistory(ctx context.Context, matrix
 			continue
 		}
 		if !admin {
-			r.AnswerPreview = ""
-			r.Reason = ""
+			switch r.Reason {
+			case "unknown_model", "not_model", "insufficient_sample":
+			default:
+				r.Reason = ""
+			}
 		}
 		byProbe[key] = append(byProbe[key], r)
 	}
@@ -385,7 +409,7 @@ func (s *ChannelMonitorV2CandyService) attachHistory(ctx context.Context, matrix
 				results = []ChannelMonitorV2CandyResult{}
 			}
 			checks = append(checks, ChannelMonitorV2CandyHistory{
-				Model: p.Model, ReasoningEffort: p.ReasoningEffort, IntervalMinutes: p.IntervalMinutes,
+				Model: p.Model, ReferenceModel: p.ReferenceModel, ReasoningEffort: p.ReasoningEffort, IntervalMinutes: p.IntervalMinutes,
 				HistoryLimit: limit, Results: results,
 			})
 		}

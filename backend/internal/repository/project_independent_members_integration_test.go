@@ -156,6 +156,16 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 		_, err = store.SaveMember(ctx, owner.ID, w.ID, member.ID, workspace.MemberInput{Name: "Member", BaseLimit: 3})
 		require.NoError(t, err)
 		require.NoError(t, store.ReserveProject(ctx, pk, "grant-only", 3, time.Minute))
+		before, err := store.Overview(ctx, owner.ID, w.ID)
+		require.NoError(t, err)
+		var once int64
+		for _, grant := range before.Grants {
+			if grant.Schedule == "once" {
+				once = grant.ID
+			}
+		}
+		require.Positive(t, once)
+		require.ErrorIs(t, store.DeleteAllocationRecord(ctx, owner.ID, w.ID, once), workspace.ErrGrantUnsettled)
 		payment := settle(t, "grant-only", 3)
 		require.Equal(t, 3.0, payment.ProjectPaid)
 		require.Zero(t, payment.PersonalPaid)
@@ -165,6 +175,16 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 		require.Equal(t, 7.0, overview.OwnerBalance)
 		require.Len(t, overview.Members, 1)
 		require.Equal(t, 3.0, overview.Members[0].Available)
+		require.NoError(t, store.DeleteAllocationRecord(ctx, owner.ID, w.ID, once))
+		after, err := store.Overview(ctx, owner.ID, w.ID)
+		require.NoError(t, err)
+		require.Len(t, after.Grants, len(overview.Grants)-1)
+		require.Equal(t, overview.Members, after.Members, "refresh must not reissue the deleted grant")
+		require.Equal(t, overview.OwnerBalance, after.OwnerBalance)
+		require.Equal(t, overview.Used, after.Used)
+		var spent float64
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT spent FROM research_grant_allocations WHERE id=$1 AND history_deleted_at IS NOT NULL", once).Scan(&spent))
+		require.Equal(t, 2.0, spent, "retain the settlement ledger")
 	})
 	require.NoError(t, store.ReserveProject(ctx, pk, "leave-inflight", 2, time.Minute))
 	require.NoError(t, store.LeaveProject(ctx, member.ID))

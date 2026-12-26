@@ -84,6 +84,40 @@ func (s *Store) Reclaim(ctx context.Context, ownerID, id, allocationID int64) er
 	})
 }
 
+var ErrGrantUnsettled = infraerrors.Conflict("WORKSPACE_GRANT_UNSETTLED", "请先停止周期计划并回收未用额度，待在途请求结算后再删除记录")
+
+// DeleteAllocationRecord only changes the history view. The allocation itself
+// prevents refreshGrants from issuing it again. Keep the last management path
+// to a live recurring rule, even if its current installment has been spent.
+func (s *Store) DeleteAllocationRecord(ctx context.Context, ownerID, id, allocationID int64) error {
+	return s.mutate(ctx, func(tx *sql.Tx) error {
+		if _, err := owned(ctx, tx, ownerID, id, true); err != nil {
+			return err
+		}
+		var settled bool
+		err := tx.QueryRowContext(ctx, `
+			SELECT (r.schedule='once' OR r.cancelled)
+				AND a.amount=a.spent+a.reclaimed AND (`+projectAllocationHolds+`)=0
+			FROM research_grant_allocations a JOIN research_grant_rules r ON r.id=a.rule_id
+			WHERE a.id=$1 AND r.workspace_id=$2 FOR UPDATE OF a
+		`, allocationID, id).Scan(&settled)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !settled {
+			return ErrGrantUnsettled
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE research_grant_allocations SET history_deleted_at=NOW()
+			WHERE id=$1 AND history_deleted_at IS NULL
+		`, allocationID)
+		return err
+	})
+}
+
 func (s *Store) CancelRule(ctx context.Context, ownerID, id, ruleID int64) error {
 	return s.mutate(ctx, func(tx *sql.Tx) error {
 		if _, err := owned(ctx, tx, ownerID, id, true); err != nil {

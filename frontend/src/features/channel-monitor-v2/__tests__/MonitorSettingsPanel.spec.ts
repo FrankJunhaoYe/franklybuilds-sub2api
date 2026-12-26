@@ -75,6 +75,16 @@ beforeEach(() => {
 })
 
 describe('MonitorSettingsPanel platform configuration', () => {
+  it('saves an expected fingerprint for an alias without changing its group, cadence or routing model', async () => {
+    mocks.groups.mockResolvedValue([{ id: 42, name: 'Lab', platform: 'openai' }])
+    const probe = { group_id: 42, enabled: true, model: 'alias', reasoning_effort: 'high', interval_minutes: 15 }
+    const wrapper = await panel({ ...config(), candy_probes: [probe] })
+    await wrapper.get('input[placeholder="alias"]').setValue('gpt-6.2-sol')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.calls[0][0].candy_probes).toEqual([{ ...probe, reference_model: 'gpt-6.2-sol' }])
+  })
+
   it('sets, validates and clears individual idle cache rates independently of group selection', async () => {
     mocks.groups.mockResolvedValue([
       { id: 42, platform: 'openai', name: 'A' },

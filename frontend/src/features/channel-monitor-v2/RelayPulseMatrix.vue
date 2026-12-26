@@ -157,7 +157,7 @@
                   type="button"
                   class="min-w-0 flex-1 cursor-help rounded-sm outline-offset-1"
                   :class="candyColor[result.verdict]"
-                  :aria-label="candyTooltipLines(result, history).slice(0, 3).join(' · ')"
+                  :aria-label="candyTooltipLines(result, history).join(' · ')"
                   :aria-describedby="isTooltipTarget(candyTooltipKey(entry.row, history, index)) ? tooltipId : undefined"
                   @mouseenter="showTooltip($event, candyTooltipKey(entry.row, history, index), candyTooltipLines(result, history))"
                   @mouseleave="hideTransientTooltip"
@@ -170,6 +170,9 @@
               </template>
             </div>
             <p v-if="!history.results.length" class="mt-1 text-[10px] text-gray-500 dark:text-gray-400">{{ t('channelMonitorV2.candy.waiting') }}</p>
+            <p v-else class="mt-1 break-words text-xs text-gray-600 empty:hidden dark:text-gray-300">
+              {{ fingerprintDetails(history.results[history.results.length - 1], history) }}
+            </p>
           </div>
           <p v-if="monitorCandyHistories(entry.row).length" class="mt-2 text-[10px] text-gray-500 dark:text-gray-400">{{ t('channelMonitorV2.candy.legend') }}</p>
         </section>
@@ -282,6 +285,7 @@ const floatingTooltip = reactive({
 const candyColor: Record<MonitorCandyResult['verdict'], string> = {
   correct: 'bg-emerald-500',
   incorrect: 'bg-amber-400',
+  inconclusive: 'bg-violet-500 dark:bg-violet-400',
   error: 'bg-red-500',
 }
 const tooltipRef = ref<HTMLElement | null>(null)
@@ -499,13 +503,26 @@ function candyStateLabel(state: ReturnType<typeof candyDisplayState>): string {
   return t('channelMonitorV2.candy.states.' + state)
 }
 
+function fingerprintDetails(result: MonitorCandyResult, history: MonitorCandyHistory): string {
+  if (result.fingerprint_model) {
+    const closest = t('channelMonitorV2.candy.closest', { model: result.fingerprint_model })
+    if (!history.reference_model || history.reference_model === history.model) return closest
+    return [t('channelMonitorV2.candy.expected', { model: history.reference_model }), closest].join(' · ')
+  }
+  if (result.reason && ['unknown_model', 'not_model', 'insufficient_sample', 'library_unavailable', 'analysis_failed', 'timeout', 'interrupted', 'probe_failed'].includes(result.reason)) {
+    return t('channelMonitorV2.candy.reasons.' + result.reason)
+  }
+  return ''
+}
+
 function candyTooltipLines(result: MonitorCandyResult, history: MonitorCandyHistory): string[] {
   const lines = [
     [history.model, candyEffortLabel(history.reasoning_effort)].join(' · '),
     [formatAxisTime(result.checked_at), candyStateLabel(result.verdict)].join(' · '),
     t('channelMonitorV2.candy.duration', { value: formatMs(result.latency_ms) }),
   ]
-  if (result.answer_preview) lines.push(t('channelMonitorV2.candy.answer', { value: result.answer_preview }))
+  const details = fingerprintDetails(result, history)
+  if (details) lines.push(details)
   return lines
 }
 

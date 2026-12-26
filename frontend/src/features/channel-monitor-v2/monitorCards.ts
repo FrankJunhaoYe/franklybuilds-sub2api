@@ -35,7 +35,7 @@ export function monitorRefreshSeconds(configSeconds: number | undefined, rows: r
   return Math.max(60, seconds)
 }
 
-export function candyDisplayState(history: MonitorCandyHistory, now: number): 'correct' | 'incorrect' | 'error' | 'unknown' | 'stale' {
+export function candyDisplayState(history: MonitorCandyHistory, now: number): MonitorCandyResult['verdict'] | 'unknown' | 'stale' {
   const latest = history.results.at(-1)
   if (!latest) return 'unknown'
   const age = now - Date.parse(latest.checked_at)

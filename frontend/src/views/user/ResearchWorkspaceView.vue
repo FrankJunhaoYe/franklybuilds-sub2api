@@ -132,16 +132,17 @@
             <div class="px-4 py-3"><h2 class="font-semibold">{{ tr('grants') }}</h2></div>
             <p v-if="!overview.grants.length" class="px-4 pb-5 text-sm text-gray-500 dark:text-dark-400">{{ tr('noGrants') }}</p>
             <div v-else class="overflow-x-auto">
-              <table class="workspace-table">
+              <table class="workspace-table allocation-table">
                 <thead><tr><th>{{ tr('date') }}</th><th>{{ tr('member') }}</th><th>{{ tr('schedule') }}</th><th>{{ tr('amount') }}</th><th>{{ tr('available') }}</th><th v-if="canManage">{{ tr('actions') }}</th></tr></thead>
                 <tbody><tr v-for="row in overview.grants" :key="row.id">
                   <td>{{ row.period_start }}</td><td>{{ row.member }}</td>
                   <td>{{ tr(row.schedule) }}<small v-if="row.note" class="block text-gray-500 dark:text-dark-400">{{ row.note }}</small><small v-if="row.cancelled" class="block text-gray-500 dark:text-dark-400">{{ tr('ruleStopped') }}</small></td>
-                  <td class="tabular-nums">{{ money(row.amount) }}</td>
-                  <td class="tabular-nums">{{ !row.issued && row.available > 0 ? tr('scheduled') : money(row.available) }}</td>
+                  <td class="tabular-nums"><small class="block text-gray-500 dark:text-dark-400 sm:hidden">{{ tr('amount') }}</small>{{ money(row.amount) }}</td>
+                  <td class="tabular-nums"><small class="block text-gray-500 dark:text-dark-400 sm:hidden">{{ tr('available') }}</small>{{ !row.issued && row.available > 0 ? tr('scheduled') : spendMoney(row.available) }}</td>
                   <td v-if="canManage"><div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <button v-if="row.available > 0" type="button" class="workspace-link" @click="confirmReclaim(row)">{{ tr('reclaim') }}</button>
-                    <button v-if="row.schedule !== 'once' && !row.cancelled" type="button" class="workspace-link" @click="confirmCancel(row)">{{ tr('cancelRule') }}</button>
+                    <button v-if="row.available > 0" type="button" class="workspace-link" :disabled="busy" @click="confirmReclaim(row)">{{ tr('reclaim') }}</button>
+                    <button v-if="row.schedule !== 'once' && !row.cancelled" type="button" class="workspace-link" :disabled="busy" @click="confirmCancel(row)">{{ tr('cancelRule') }}</button>
+                    <button v-else-if="row.available === 0" type="button" class="workspace-link !text-red-600 dark:!text-red-400" :disabled="busy" @click="confirmDeleteAllocation(row)">{{ tr('deleteAllocation') }}</button>
                   </div></td>
                 </tr></tbody>
               </table>
@@ -160,6 +161,19 @@
         <div class="flex justify-end gap-2">
           <button type="button" class="btn btn-secondary" :disabled="busy" @click="closeDialog">{{ t('common.cancel') }}</button>
           <button type="button" class="btn btn-danger" :disabled="busy || !pendingDelete" @click="deleteWorkspace">{{ t('common.delete') }}</button>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <BaseDialog :show="dialog === 'deleteAllocation'" :title="tr('deleteAllocation')" width="narrow" @close="closeDialog">
+      <p v-if="pendingAllocation" class="text-sm text-gray-600 dark:text-dark-300">
+        {{ t('researchWorkspace.deleteAllocationConfirm', { member: pendingAllocation.member, date: pendingAllocation.period_start, amount: money(pendingAllocation.amount) }) }}
+      </p>
+      <p v-if="dialogError" class="mt-3 text-sm text-red-600 dark:text-red-400" role="alert">{{ dialogError }}</p>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-secondary" :disabled="busy" @click="closeDialog">{{ t('common.cancel') }}</button>
+          <button type="button" class="btn btn-danger" :disabled="busy || !pendingAllocation" @click="deleteAllocation">{{ t('common.delete') }}</button>
         </div>
       </template>
     </BaseDialog>
@@ -350,13 +364,14 @@ const loading = ref(true)
 const loadError = ref('')
 const busy = ref(false)
 const dialogError = ref('')
-const dialog = ref<'create' | 'member' | 'grant' | 'manage' | 'delete' | 'deleteMember' | 'invitations' | 'rates'>()
+const dialog = ref<'create' | 'member' | 'grant' | 'manage' | 'delete' | 'deleteMember' | 'deleteAllocation' | 'invitations' | 'rates'>()
 const memberContent = ref(false)
 const inviteEmail = ref('')
 const ownerInvites = ref<ProjectInvitationDetails[]>([])
 const rateGroups = ref<{ id: number; name: string; defaultRate?: number; value: number | string }[]>([])
 const ratesLoaded = ref(false)
 const pendingDelete = ref<AdminResearchWorkspace>()
+const pendingAllocation = ref<ResearchGrant>()
 const selectedMember = ref<ResearchMember>()
 const platformGroups = ref<ResearchGroup[]>([])
 const createForm = reactive<ResearchCreateInput>({ owner_email: '', name: '', group_ids: [] })
@@ -386,6 +401,7 @@ const usageMember = ref(0)
 const usageModel = ref('')
 const usageLoading = ref(false)
 const refreshingUsage = ref(false)
+let overviewQuery = 0
 const hasMoreUsage = ref(false)
 let usageQuery = 0
 const costFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
@@ -413,8 +429,9 @@ function errorMessage(error: unknown, fallback = tr('error')) {
 async function refresh() {
   const id = workspaceID.value
   if (!id) return
+  const query = ++overviewQuery
   const latest = await readAPI.value.overview(id)
-  if (id === workspaceID.value) overview.value = latest
+  if (id === workspaceID.value && query === overviewQuery) overview.value = latest
 }
 
 async function refreshUsage() {
@@ -500,6 +517,7 @@ function closeDialog() {
   dialog.value = undefined
   dialogError.value = ''
   pendingDelete.value = undefined
+  pendingAllocation.value = undefined
   issuedKey.value = ''
   inviteInfo.value = undefined
 }
@@ -674,6 +692,26 @@ function confirmReclaim(row: ResearchGrant) {
   })
 }
 
+function confirmDeleteAllocation(row: ResearchGrant) {
+  dialogError.value = ''
+  pendingAllocation.value = row
+  dialog.value = 'deleteAllocation'
+}
+
+function deleteAllocation() {
+  return execute(async () => {
+    const row = pendingAllocation.value
+    const id = workspaceID.value
+    if (!canManage.value || !row || !overview.value?.grants.some(grant => grant.id === row.id)) return
+    await api.deleteAllocationRecord(id, row.id)
+    dialog.value = undefined
+    pendingAllocation.value = undefined
+    if (overview.value?.id === id) overview.value.grants = overview.value.grants.filter(grant => grant.id !== row.id)
+    app.showSuccess(tr('allocationDeleted'))
+    await refresh()
+  })
+}
+
 function confirmCancel(row: ResearchGrant) {
   if (!window.confirm(tr('cancelConfirm'))) return
   return execute(async () => {
@@ -792,20 +830,35 @@ onMounted(() => void initialize())
   @apply whitespace-nowrap text-sm font-medium text-primary-700 hover:underline dark:text-primary-300;
 }
 @media (max-width: 639px) {
-  .member-table {
+  .member-table, .allocation-table {
     @apply block min-w-0;
   }
-  .member-table thead {
+  .member-table thead, .allocation-table thead {
     @apply sr-only;
   }
-  .member-table tbody {
+  .member-table tbody, .allocation-table tbody {
     @apply block;
   }
-  .member-table tr {
+  .member-table tr, .allocation-table tr {
     @apply grid grid-cols-2 gap-3 border-t border-gray-100 px-4 py-3 dark:border-dark-700;
   }
-  .member-table td {
+  .member-table td, .allocation-table td {
     @apply min-w-0 break-words border-0 p-0;
+  }
+  .allocation-table td:first-child {
+    @apply col-start-2 row-start-1 text-right text-gray-500 dark:text-dark-400;
+  }
+  .allocation-table td:nth-child(2) {
+    @apply col-start-1 row-start-1 font-medium;
+  }
+  .allocation-table td:nth-child(3), .allocation-table td:nth-child(6) {
+    @apply col-span-2;
+  }
+  .allocation-table td:nth-child(5) {
+    @apply text-right;
+  }
+  .allocation-table .workspace-link {
+    @apply py-1.5;
   }
   .member-table td:nth-child(4) {
     @apply col-start-2 row-start-1 text-right;

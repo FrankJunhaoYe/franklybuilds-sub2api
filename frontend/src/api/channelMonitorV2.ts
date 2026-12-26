@@ -169,19 +169,20 @@ export interface MonitorCandyProbe {
   group_id: number
   enabled: boolean
   model: string
+  reference_model?: string
   reasoning_effort: string
   interval_minutes: number
 }
 
 export interface MonitorCandyResult {
   checked_at: string
-  verdict: 'correct' | 'incorrect' | 'error'
+  verdict: 'correct' | 'incorrect' | 'inconclusive' | 'error'
   latency_ms: number
-  answer_preview?: string
+  fingerprint_model?: string
   reason?: string
 }
 
-export interface MonitorCandyHistory extends Pick<MonitorCandyProbe, 'model' | 'reasoning_effort' | 'interval_minutes'> {
+export interface MonitorCandyHistory extends Pick<MonitorCandyProbe, 'model' | 'reference_model' | 'reasoning_effort' | 'interval_minutes'> {
   history_limit?: number
   results: MonitorCandyResult[]
 }
