@@ -17,8 +17,12 @@
           <strong class="min-w-0 flex-1 truncate text-sm text-gray-800 dark:text-gray-100">{{ groupName(probe.group_id) }}</strong>
           <button type="button" class="btn btn-ghost btn-sm text-red-600" @click="remove(index)">{{ t('common.delete') }}</button>
         </div>
-        <div class="grid gap-3 sm:grid-cols-3">
+        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <label><span class="input-label">{{ t('channelMonitorV2.candy.model') }}</span><input :value="probe.model" class="input" maxlength="100" required :placeholder="t('channelMonitorV2.candy.modelHint')" @input="patch(index, { model: ($event.target as HTMLInputElement).value })" /></label>
+          <label>
+            <span class="input-label">{{ t('channelMonitorV2.candy.reference') }}</span>
+            <input :value="probe.reference_model" class="input" maxlength="100" :placeholder="probe.model || t('channelMonitorV2.candy.referenceHint')" @input="patch(index, { reference_model: ($event.target as HTMLInputElement).value })" />
+          </label>
           <label><span class="input-label">{{ t('channelMonitorV2.candy.effort') }}</span><select :value="probe.reasoning_effort" class="input" @change="patch(index, { reasoning_effort: ($event.target as HTMLSelectElement).value })"><option v-for="effort in ['default', 'minimal', 'low', 'medium', 'high', 'xhigh']" :key="effort" :value="effort">{{ effort === 'default' ? t('channelMonitorV2.candy.defaultEffort') : effort }}</option></select></label>
           <label><span class="input-label">{{ t('channelMonitorV2.candy.interval') }}</span><input :value="probe.interval_minutes" type="number" class="input" min="1" max="1440" step="1" required @input="patch(index, { interval_minutes: Number(($event.target as HTMLInputElement).value) })" /></label>
         </div>

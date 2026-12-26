@@ -44,6 +44,7 @@ func (h *WorkspaceHandler) Register(group *gin.RouterGroup) {
 	group.DELETE("/:workspaceID/members/:memberID/keys/:keyID", h.revokeKey)
 	group.POST("/:workspaceID/grants", h.grant)
 	group.DELETE("/:workspaceID/allocations/:allocationID", h.reclaim)
+	group.DELETE("/:workspaceID/allocations/:allocationID/history", h.deleteAllocationRecord)
 	group.DELETE("/:workspaceID/rules/:ruleID", h.cancelRule)
 }
 
@@ -313,6 +314,16 @@ func (h *WorkspaceHandler) reclaim(c *gin.Context) {
 	}
 	if allocation := workspaceParam(c, "allocationID"); allocation != 0 {
 		workspaceResult(c, nil, h.store.Reclaim(c.Request.Context(), workspaceOwner(c), id, allocation))
+	}
+}
+
+func (h *WorkspaceHandler) deleteAllocationRecord(c *gin.Context) {
+	id := workspaceParam(c, "workspaceID")
+	if id == 0 {
+		return
+	}
+	if allocation := workspaceParam(c, "allocationID"); allocation != 0 {
+		workspaceResult(c, nil, h.store.DeleteAllocationRecord(c.Request.Context(), workspaceOwner(c), id, allocation))
 	}
 }
 

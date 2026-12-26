@@ -1,6 +1,9 @@
 const i18nT = (key: string, params?: Record<string, unknown>) => {
   const map: Record<string, string> = {
     'channelMonitorV2.matrix.title': '色块矩阵',
+    'channelMonitorV2.candy.closest': '最接近 {model}',
+    'channelMonitorV2.candy.expected': '预期 {model}',
+    'channelMonitorV2.candy.reasons.unknown_model': '指纹库未收录预期模型',
     'channelMonitorV2.matrix.description': '趋势色块视图',
     'channelMonitorV2.bucket.minutes': '{count}分钟',
     'channelMonitorV2.bucket.hours': '{count}小时',
@@ -137,6 +140,23 @@ function floatingTooltip() {
 }
 
 describe('RelayPulseMatrix', () => {
+  it('distinguishes an unavailable reference from a mismatch and shows the closest model', async () => {
+    const common = { checked_at: new Date().toISOString(), latency_ms: 1300 }
+    const wrapper = mountMatrix({ rows: [row({ candy_checks: [{
+      model: 'alias', reference_model: 'gpt-6.2-sol', reasoning_effort: 'high', interval_minutes: 5,
+      results: [
+        { ...common, verdict: 'inconclusive', reason: 'unknown_model' },
+        { ...common, verdict: 'incorrect', fingerprint_model: 'gpt-5.4' },
+      ],
+    }] })] })
+    expect(wrapper.text()).toContain('预期 gpt-6.2-sol · 最接近 gpt-5.4')
+    const buttons = wrapper.findAll('button.cursor-help')
+    expect(buttons[0].attributes('aria-label')).toContain('指纹库未收录预期模型')
+    expect(buttons[1].attributes('aria-label')).toContain('channelMonitorV2.candy.states.incorrect')
+    await buttons[1].trigger('focus')
+    expect(floatingTooltip()?.textContent).toContain('最接近 gpt-5.4')
+  })
+
   it('groups by endpoint platform, preserves order and removes empty sections after filtering', async () => {
     const rows = [
       row({ platform: 'gemini', group_name: 'Gemini' }),

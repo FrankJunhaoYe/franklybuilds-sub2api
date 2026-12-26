@@ -2,12 +2,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ResearchWorkspaceView from '../ResearchWorkspaceView.vue'
 
-const { list, overview, keys, revokeKey, create, adminList, adminOverview, adminDeleteMember, auth } = vi.hoisted(() => ({
+const { list, overview, keys, revokeKey, create, deleteAllocationRecord, adminList, adminOverview, adminDeleteMember, auth } = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
   overview: vi.fn(),
   keys: vi.fn(),
   revokeKey: vi.fn(),
+  deleteAllocationRecord: vi.fn(),
   adminList: vi.fn(),
   adminOverview: vi.fn(),
   adminDeleteMember: vi.fn(),
@@ -16,7 +17,7 @@ const { list, overview, keys, revokeKey, create, adminList, adminOverview, admin
 
 vi.mock('@/api/researchWorkspaces', () => ({
   researchWorkspaces: {
-    list, overview, keys, revokeKey, create,
+    list, overview, keys, revokeKey, create, deleteAllocationRecord,
     groups: vi.fn().mockResolvedValue([]),
     me: vi.fn().mockResolvedValue({ workspace: null, invites: [] }),
     admin: { list: adminList, overview: adminOverview, deleteMember: adminDeleteMember }
@@ -34,6 +35,48 @@ vi.mock('vue-i18n', async (importOriginal) => ({
 }))
 
 describe('ResearchWorkspaceView', () => {
+  it('only deletes settled allocations after confirmation and keeps the row if the request fails', async () => {
+    const space = { id: 7, name: 'Lab', members: [], groups: [] }
+    const grant = { member: 'Member', period_start: '2030-01-08', amount: 30, schedule: 'weekly', available: 0, cancelled: true, issued: true }
+    const grants = [
+      { ...grant, id: 54, rule_id: 9, issued: false },
+      { ...grant, id: 55, rule_id: 10, cancelled: false },
+      { ...grant, id: 56, rule_id: 11, schedule: 'once', available: 0.001 },
+      { ...grant, id: 57, rule_id: 12, schedule: 'once', cancelled: false }
+    ]
+    list.mockResolvedValueOnce([space])
+    overview.mockResolvedValueOnce({ ...space, grants }).mockResolvedValueOnce({ ...space, grants: grants.slice(1) })
+    deleteAllocationRecord.mockRejectedValueOnce(new Error('Still settling')).mockResolvedValueOnce(undefined)
+    const wrapper = mount(ResearchWorkspaceView, { global: { stubs: { teleport: true, RouterLink: true } } })
+    const click = async (label: string) => {
+      await wrapper.findAll('button').find(b => b.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    try {
+      await flushPromises()
+      await click('researchWorkspace.grants')
+      const rows = wrapper.findAll('tbody tr')
+      expect(rows.map(row => row.text().includes('researchWorkspace.deleteAllocation'))).toEqual([true, false, false, true])
+      expect(rows[1].text()).toContain('researchWorkspace.cancelRule')
+      expect(rows[2].text()).toContain('researchWorkspace.reclaim')
+      expect(rows[2].text()).toContain('$0.001')
+      await click('researchWorkspace.deleteAllocation')
+      expect(wrapper.get('[role="dialog"]').text()).toContain('researchWorkspace.deleteAllocationConfirm')
+      await click('common.cancel')
+      expect(deleteAllocationRecord).not.toHaveBeenCalled()
+      await click('researchWorkspace.deleteAllocation')
+      await click('common.delete')
+      expect(wrapper.get('[role="alert"]').text()).toContain('Still settling')
+      expect(wrapper.findAll('tbody tr')).toHaveLength(4)
+      await click('common.delete')
+      expect(deleteAllocationRecord).toHaveBeenLastCalledWith(7, 54)
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(wrapper.findAll('tbody tr')).toHaveLength(3)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('creates a project with no budget and ignores legacy budget fields in the overview', async () => {
     auth.isAdmin = true
     const space = { id: 5, owner_id: 1, name: 'Lab', owner_email: 'lab@example.com' }
@@ -117,7 +160,7 @@ describe('ResearchWorkspaceView', () => {
     auth.isAdmin = true
     const space = { id: 4, name: 'Workspace', owner_id: 2, owner_email: 'owner@example.com', monthly_budget: 100, project_budget: 0 }
     const member = { id: 9, name: 'Member', active: false, available: 0, week_used: 0, month_used: 0 }
-    const data = { ...space, month: '2030-01', members: [member], grants: [], groups: [] }
+    const data = { ...space, month: '2030-01', members: [member], grants: [{ id: 8, amount: 2, schedule: 'once', available: 0 }], groups: [] }
     adminList.mockResolvedValue([space])
     adminOverview.mockResolvedValueOnce(data).mockResolvedValueOnce({ ...data, members: [] })
     adminDeleteMember.mockRejectedValueOnce(new Error('Could not delete this member')).mockResolvedValueOnce(undefined)
@@ -134,6 +177,9 @@ describe('ResearchWorkspaceView', () => {
       expect(actions).not.toContain('researchWorkspace.manage')
       expect(actions).not.toContain('researchWorkspace.grant')
       expect(actions).not.toContain('researchWorkspace.addMember')
+      await button('researchWorkspace.grants').trigger('click')
+      expect(wrapper.text()).not.toContain('researchWorkspace.deleteAllocation')
+      await button('researchWorkspace.members').trigger('click')
 
       await button('researchWorkspace.deleteMember').trigger('click')
       expect(wrapper.get('[role="dialog"]').text()).toContain('researchWorkspace.deleteMemberConfirm')

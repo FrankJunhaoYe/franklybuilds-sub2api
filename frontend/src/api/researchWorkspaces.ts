@@ -199,5 +199,6 @@ export const researchWorkspaces = {
     apiClient.delete(members(workspace, member) + '/keys/' + key),
   grant: (workspace: number, input: ResearchGrantInput) => apiClient.post(path(workspace) + '/grants', input),
   reclaim: (workspace: number, allocation: number) => apiClient.delete(path(workspace) + '/allocations/' + allocation),
+  deleteAllocationRecord: (workspace: number, allocation: number) => apiClient.delete(`${path(workspace)}/allocations/${allocation}/history`),
   cancelRule: (workspace: number, rule: number) => apiClient.delete(path(workspace) + '/rules/' + rule)
 }

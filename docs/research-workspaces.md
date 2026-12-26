@@ -28,6 +28,12 @@
 
 项目组页面只显示本组实付金额和相关记录。混合付款记录省略个人实付、整笔费用和完整用量。纯个人付款的记录只在成员个人用量中出现。成员可在个人用量中核对项目实付、个人实付和平台承担的拆分。
 
+## 删除分配记录
+
+在「项目组 → 分配记录」中，负责人可以删除已用尽或已全部回收的一次性记录，以及已停止且已结清的周期记录，包括旧版本留下的记录。每次确认只移除选中的一条。仍在发放的计划先点「停止周期计划」，还有余额时先点「回收未用额度」。在途请求结算或预留过期后，刷新用量再操作。停止周期计划会取消后续发放，请按实际需要选择。
+
+`DELETE /api/v1/research-workspaces/:workspaceID/allocations/:allocationID/history` 在项目锁内检查负责人、记录归属、周期状态、剩余额度和在途预留。重复删除同一条已结清记录可安全重试。原 `DELETE .../allocations/:allocationID` 仍用于回收。迁移 340 添加 `history_deleted_at`，只影响分配列表，保留原分期唯一键、账本、调用记录和钱包余额。回退至不识别该字段的版本时，隐藏的记录会重新显示。验证见 `TestResearchWorkspaceMemberLifecycleAndBilling`、`TestIndependentProjectMemberPaymentsAndPrivacy`、`TestChannelFingerprintUpgradeAndHistory` 及 `ResearchWorkspaceView.spec.ts`。
+
 ## 升级与回退
 
 迁移 338 保留旧项目组的预算记录，新组的两个历史字段默认值为 0。创建接口忽略旧客户端提交的 `monthly_budget` 和 `project_budget`。项目组接口不再返回这两个字段及概览的 `remaining`、`base_unallocated`、`project_unallocated`。升级后应一并更新前端。回退到执行组级预算的旧版前，需要重新核对各组预算与已分配额度，旧版会将新组的零预算视为没有可用额度。
