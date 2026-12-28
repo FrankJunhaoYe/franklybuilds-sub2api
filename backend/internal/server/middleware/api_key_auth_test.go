@@ -1875,6 +1875,22 @@ func (r *stubUserSubscriptionRepo) BatchUpdateExpiredStatus(ctx context.Context)
 	return 0, errors.New("not implemented")
 }
 
+func TestWorkspaceAlphaSearchRoutesRequireBilling(t *testing.T) {
+	for _, path := range []string{"/v1/alpha/search", "/alpha/search", "/backend-api/codex/alpha/search"} {
+		readOnly, supported := workspaceGatewayRoute(http.MethodPost, path)
+		require.True(t, supported, path)
+		require.False(t, readOnly, path)
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			_, supported = workspaceGatewayRoute(method, path)
+			require.False(t, supported, method+" "+path)
+		}
+	}
+	for _, path := range []string{"/v1/alpha", "/v1/alpha/search/tasks", "/v1/alpha/other", "/antigravity/v1/alpha/search", "/v1/realtime"} {
+		_, supported := workspaceGatewayRoute(http.MethodPost, path)
+		require.False(t, supported, path)
+	}
+}
+
 func TestWorkspaceStagedFilesRequireBillingForUploadsAndPermitCleanup(t *testing.T) {
 	for _, path := range []string{"/v1/files", "/files"} {
 		readOnly, supported := workspaceGatewayRoute(http.MethodPost, path)

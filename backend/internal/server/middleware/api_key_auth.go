@@ -320,9 +320,15 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 	}
 }
 
-// Workspace keys can use the text and synchronous image routes that participate
-// in workspace settlement. Separate task and realtime billing are excluded.
+// Workspace settlement supports text, standalone search and synchronous images.
+// Separate task and realtime billing are excluded.
 func workspaceGatewayRoute(method, path string) (readOnly, supported bool) {
+	if method == http.MethodPost {
+		switch path {
+		case "/v1/alpha/search", "/alpha/search", "/backend-api/codex/alpha/search":
+			return false, true
+		}
+	}
 	path = strings.TrimPrefix(path, "/backend-api/codex")
 	path = strings.TrimPrefix(path, "/antigravity")
 	path = strings.TrimPrefix(path, "/v1/")

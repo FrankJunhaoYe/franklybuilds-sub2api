@@ -480,6 +480,8 @@ const (
 	InflightEstimateVideo
 	// InflightEstimateAudio 语音（tts/stt/realtime）：按 AudioMode/AudioUnits 计。
 	InflightEstimateAudio
+	// InflightEstimateWebSearch 是一次独立的 Codex alpha/search，不叠加模型 Token 或工具搜索费。
+	InflightEstimateWebSearch
 )
 
 // InflightEstimateRequest 单请求估算输入。
@@ -618,7 +620,11 @@ func inflightPricingAt(ctx context.Context) time.Time {
 	return timezone.Now()
 }
 
-func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, pricingAt time.Time) (text, image float64) {
+func (d inflightEstimateDeps) baseRate(ctx context.Context, apiKey *APIKey) (float64, time.Time) {
+	if multiplier, at, ok := ProjectPricingFromContext(ctx); ok {
+		return multiplier, at
+	}
+	pricingAt := inflightPricingAt(ctx)
 	rate := 1.0
 	if d.cfg != nil && d.cfg.Default.RateMultiplier > 0 {
 		rate = d.cfg.Default.RateMultiplier
@@ -629,10 +635,7 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, pricing
 			rate = d.userGroupRate(ctx, apiKey.User.ID, *apiKey.GroupID, rate)
 		}
 	}
-	if multiplier, at, ok := ProjectPricingFromContext(ctx); ok {
-		return computePeakAwareMultipliers(apiKey, multiplier, at)
-	}
-	return computePeakAwareMultipliers(apiKey, rate, pricingAt)
+	return rate, pricingAt
 }
 
 func tokenCounts(cfg config.InflightReservationConfig, bodyBytes, maxTokens int) (int, int) {
@@ -876,8 +879,19 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 非计量请求（媒体状态查询、custom-voices 等）：无需预留，也不算「无法定价」。
 		return 0, true
 	}
-	pricingAt := inflightPricingAt(ctx)
-	textRate, imageRate := d.rates(ctx, apiKey, pricingAt)
+	baseRate, pricingAt := d.baseRate(ctx, apiKey)
+	if req.Kind == InflightEstimateWebSearch {
+		// 与 RecordUsage 保持一致，按次计费不叠加高峰倍率。显式零价仍属于已定价。
+		if d.billing == nil {
+			return 0, false
+		}
+		cost := d.billing.CalculateWebSearchCost(1, webSearchPricePerCallFromAPIKey(apiKey), baseRate)
+		if cost.ActualCost == 0 || validCost(cost.ActualCost) {
+			return cost.ActualCost, true
+		}
+		return 0, false
+	}
+	textRate, imageRate := computePeakAwareMultipliers(apiKey, baseRate, pricingAt)
 	if textRate <= 0 && imageRate <= 0 {
 		// 免费分组：不计费，也无需预留。
 		return 0, true
