@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,6 +70,73 @@ func TestCalculateOpenAIRecordUsageCostWebSearchPerCall(t *testing.T) {
 	result.WebSearchCalls = 0
 	_, err = svc.calculateOpenAIRecordUsageCost(context.Background(), result, apiKey, []string{"gpt-5.6-sol"}, 1.0, 1.0, 1.0, 1.0, UsageTokens{InputTokens: 10}, "", boolPtr(false), false, time.Time{})
 	require.Error(t, err)
+}
+
+func TestAlphaSearchIgnoresPeakTokenRate(t *testing.T) {
+	logs := &openAIRecordUsageLogRepoStub{inserted: true}
+	svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, &openAIRecordUsageBillingRepoStub{}, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+	group := &Group{
+		ID: 11, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeSubscription,
+		RateMultiplier: 2, PeakRateEnabled: true, PeakStart: "00:00", PeakEnd: "23:59", PeakRateMultiplier: 3,
+	}
+	key := &APIKey{ID: 1, UserID: 2, User: &User{ID: 2}, GroupID: &group.ID, Group: group}
+	at := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	require.Equal(t, 3.0, group.PeakMultiplierAt(at))
+	err := svc.RecordUsage(t.Context(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{Model: "gpt-5.1", RequestID: "search-peak", WebSearchCalls: 1},
+		APIKey: key, User: key.User, Account: &Account{ID: 3, Platform: PlatformOpenAI},
+		Subscription: &UserSubscription{ID: 4}, PricingAt: at,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2.0, logs.lastLog.RateMultiplier)
+	require.InDelta(t, 0.02, logs.lastLog.ActualCost, 1e-12)
+}
+
+func TestAlphaSearchProjectReservationMatchesSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, platform string
+		price                *float64
+		expected             float64
+	}{
+		{"project only", workspace.BillingProjectOnly, PlatformOpenAI, nil, 0.025},
+		{"project first", workspace.BillingProjectFirst, PlatformComposite, float64Ptr(0.008), 0.02},
+		{"free", workspace.BillingProjectOnly, PlatformOpenAI, float64Ptr(0), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := &openAIRecordUsageLogRepoStub{inserted: true}
+			bills := &openAIRecordUsageBillingRepoStub{}
+			users := &openAIRecordUsageUserRepoStub{}
+			svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, bills, users, &openAIRecordUsageSubRepoStub{}, &openAIUserGroupRateRepoStub{rate: float64Ptr(4)})
+			group := &Group{ID: 11, Platform: tc.platform, RateMultiplier: 3, SearchPricePer1k: float64Ptr(1000), WebSearchPricePerCall: tc.price}
+			key := &APIKey{
+				ID: 1, UserID: 2, User: &User{ID: 2}, GroupID: &group.ID, Group: group,
+				ProjectWorkspaceID: i64p(7), ProjectBillingMode: tc.mode,
+			}
+			quote := workspace.ProjectPricing{Multiplier: 2.5, At: time.Now()}
+			ctx := context.WithValue(t.Context(), projectPricingContextKey{}, quote)
+			req := InflightEstimateRequest{Model: "gpt-5.1", Kind: InflightEstimateWebSearch, BodyBytes: 8192, MaxTokens: 10000}
+			amount, priced := svc.EstimateInflightReservation(ctx, key, req)
+			require.True(t, priced)
+			require.InDelta(t, tc.expected, amount, 1e-12)
+
+			// The asynchronous task only carries the reservation and its captured quote.
+			recordCtx := WithInflightReservation(t.Context(), &InflightReservation{requestID: "search-hold", projectPricing: quote})
+			err := svc.RecordUsage(recordCtx, &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{Model: req.Model, RequestID: "search-result", WebSearchCalls: 1},
+				APIKey: key, User: key.User, Account: &Account{ID: 3, Platform: PlatformOpenAI},
+				InboundEndpoint: "/v1/alpha/search",
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, bills.calls)
+			require.True(t, bills.lastCmd.ProjectBilling)
+			require.Equal(t, "search-hold", bills.lastCmd.WorkspaceReservationID)
+			require.InDelta(t, amount, bills.lastCmd.BalanceCost, 1e-12)
+			require.Zero(t, users.deductCalls)
+			require.Equal(t, 1, logs.calls)
+			require.Equal(t, quote.Multiplier, logs.lastLog.RateMultiplier)
+			require.InDelta(t, amount, logs.lastLog.ActualCost, 1e-12)
+		})
+	}
 }
 
 func TestAPIKeyService_SnapshotRoundTrip_PreservesWebSearchPricePerCall(t *testing.T) {
