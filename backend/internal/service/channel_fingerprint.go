@@ -98,6 +98,13 @@ func (p ChannelMonitorV2CandyProbe) expectedFingerprint() string {
 	return fingerprintModelID(p.Model)
 }
 
+// Only a 6.3 Astra probe accepts these two earlier Astra fingerprints.
+// Keep the original candidate ID for the monitor's closest-model detail.
+func fingerprintMatches(expected, closest string) bool {
+	id := fingerprintModelID(closest)
+	return id == expected || (expected == "gpt-6.3-astra" && (id == "gpt-6-astra" || id == "gpt-6.2-astra"))
+}
+
 // Single-reply rankings have no calibrated probabilities. Compare the first
 // candidate only when the requested model is actually present in the bank.
 func (r *ChannelMonitorV2CandyResult) matchFingerprint(expected string, a *lmfpd.Analysis) {
@@ -113,7 +120,7 @@ func (r *ChannelMonitorV2CandyResult) matchFingerprint(expected string, a *lmfpd
 		if expected != "" && fingerprintModelID(candidate.Model) == expected {
 			r.FingerprintModel = a.Results[0].Model
 			r.Verdict, r.Reason = "incorrect", ""
-			if fingerprintModelID(r.FingerprintModel) == expected {
+			if fingerprintMatches(expected, r.FingerprintModel) {
 				r.Verdict = "correct"
 			}
 			return
