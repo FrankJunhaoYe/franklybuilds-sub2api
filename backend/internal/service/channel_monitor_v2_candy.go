@@ -354,12 +354,15 @@ func (s *ChannelMonitorV2CandyService) attachHistory(ctx context.Context, matrix
 		}
 	}
 	scopes := make([]ChannelMonitorV2CandyScope, 0, len(cfg.CandyProbes))
+	expectedByScope := make(map[ChannelMonitorV2CandyScope]string, len(cfg.CandyProbes))
 	byGroup := map[int64][]ChannelMonitorV2CandyProbe{}
 	for _, p := range cfg.CandyProbes {
 		if !p.Enabled || !present[p.GroupID] {
 			continue
 		}
-		scopes = append(scopes, ChannelMonitorV2CandyScope{GroupID: p.GroupID, ConfigKey: p.key()})
+		scope := ChannelMonitorV2CandyScope{GroupID: p.GroupID, ConfigKey: p.key()}
+		scopes = append(scopes, scope)
+		expectedByScope[scope] = p.expectedFingerprint()
 		byGroup[p.GroupID] = append(byGroup[p.GroupID], p)
 	}
 	if len(scopes) == 0 {
@@ -371,15 +374,16 @@ func (s *ChannelMonitorV2CandyService) attachHistory(ctx context.Context, matrix
 	if err != nil {
 		return err
 	}
-	allowed := map[string]bool{}
-	for _, scope := range scopes {
-		allowed[fmt.Sprintf("%d\x00%s", scope.GroupID, scope.ConfigKey)] = true
-	}
-	byProbe := map[string][]ChannelMonitorV2CandyResult{}
+	byProbe := map[ChannelMonitorV2CandyScope][]ChannelMonitorV2CandyResult{}
 	for _, r := range history {
-		key := fmt.Sprintf("%d\x00%s", r.GroupID, r.ConfigKey)
-		if !allowed[key] {
+		scope := ChannelMonitorV2CandyScope{GroupID: r.GroupID, ConfigKey: r.ConfigKey}
+		expected, ok := expectedByScope[scope]
+		if !ok {
 			continue
+		}
+		// Re-evaluate retained mismatches without rewriting stored samples.
+		if r.Verdict == "incorrect" && fingerprintMatches(expected, r.FingerprintModel) {
+			r.Verdict = "correct"
 		}
 		if !admin {
 			switch r.Reason {
@@ -388,7 +392,7 @@ func (s *ChannelMonitorV2CandyService) attachHistory(ctx context.Context, matrix
 				r.Reason = ""
 			}
 		}
-		byProbe[key] = append(byProbe[key], r)
+		byProbe[scope] = append(byProbe[scope], r)
 	}
 	for i := range matrix.Items {
 		row := &matrix.Items[i]
@@ -404,7 +408,7 @@ func (s *ChannelMonitorV2CandyService) attachHistory(ctx context.Context, matrix
 			if row.Model != "" && row.Model != p.Model {
 				continue
 			}
-			results := byProbe[fmt.Sprintf("%d\x00%s", p.GroupID, p.key())]
+			results := byProbe[ChannelMonitorV2CandyScope{GroupID: p.GroupID, ConfigKey: p.key()}]
 			if results == nil {
 				results = []ChannelMonitorV2CandyResult{}
 			}

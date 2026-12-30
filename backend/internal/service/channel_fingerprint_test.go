@@ -86,6 +86,30 @@ func TestChannelFingerprintMatch(t *testing.T) {
 	require.Equal(t, "deepseek-v4-pro-0813", fingerprintModelID("deepseek-v4-pro-0813"))
 }
 
+func TestChannelFingerprintAstraMatches(t *testing.T) {
+	const astra63 = "gpt-6.3-astra"
+	for _, tc := range []struct {
+		expected, closest, verdict string
+	}{
+		{astra63, "gpt-6-astra", "correct"},
+		{astra63, "openai/GPT-6.2-Astra-2026-11-17", "correct"},
+		{astra63, "gpt-6.2-sol", "incorrect"},
+		{astra63, "gpt-6-astra-mini", "incorrect"},
+		{"gpt-6.2-astra", astra63, "incorrect"},
+		{"gpt-6-astra", "gpt-6.2-astra", "incorrect"},
+	} {
+		t.Run(tc.expected+"/"+tc.closest, func(t *testing.T) {
+			var result ChannelMonitorV2CandyResult
+			result.matchFingerprint(tc.expected, &lmfpd.Analysis{
+				Decision: "partial", UsedOutputs: 1,
+				Results: []lmfpd.AnalysisResult{{Model: tc.closest}, {Model: tc.expected}},
+			})
+			require.Equal(t, tc.verdict, result.Verdict)
+			require.Equal(t, tc.closest, result.FingerprintModel)
+		})
+	}
+}
+
 func TestChannelFingerprintProbeCompatibility(t *testing.T) {
 	probes := []ChannelMonitorV2CandyProbe{{GroupID: 1, Model: "gpt-5.4", IntervalMinutes: 2}}
 	require.NoError(t, normalizeChannelMonitorV2CandyProbes(probes))
@@ -142,7 +166,7 @@ func (r fingerprintHistoryStub) CandyHistory(context.Context, []ChannelMonitorV2
 
 func TestChannelFingerprintHistoryScopedAndRedacted(t *testing.T) {
 	group := int64(7)
-	p := ChannelMonitorV2CandyProbe{GroupID: group, Model: "alias", ReferenceModel: "gpt-5.4", Enabled: true}
+	p := ChannelMonitorV2CandyProbe{GroupID: group, Model: "alias", ReferenceModel: "gpt-6.3-astra", Enabled: true}
 	cfg := &ChannelMonitorV2Config{CandyProbes: []ChannelMonitorV2CandyProbe{p}}
 	s := ChannelMonitorV2CandyService{now: time.Now, repo: fingerprintHistoryStub{rows: []ChannelMonitorV2CandyResult{
 		{GroupID: group, ConfigKey: "legacy", Verdict: "correct"},
@@ -150,6 +174,7 @@ func TestChannelFingerprintHistoryScopedAndRedacted(t *testing.T) {
 		{GroupID: group, ConfigKey: p.key(), Verdict: "incorrect", FingerprintModel: "gpt-6.2-sol"},
 		{GroupID: group, ConfigKey: p.key(), Verdict: "error", Reason: "library_unavailable"},
 		{GroupID: group, ConfigKey: p.key(), Verdict: "inconclusive", Reason: "insufficient_sample"},
+		{GroupID: group, ConfigKey: p.key(), Verdict: "incorrect", FingerprintModel: "gpt-6.2-astra"},
 	}}}
 	for _, admin := range []bool{false, true} {
 		matrix := &ChannelMonitorV2Matrix{Items: []ChannelMonitorV2MatrixRow{{GroupID: &group}, {GroupID: &group, Model: "other"}}}
@@ -157,9 +182,12 @@ func TestChannelFingerprintHistoryScopedAndRedacted(t *testing.T) {
 		require.Nil(t, matrix.Items[1].Candy)
 		h := matrix.Items[0].Candy
 		require.Equal(t, p.ReferenceModel, h.ReferenceModel)
-		require.Len(t, h.Results, 3)
+		require.Len(t, h.Results, 4)
+		require.Equal(t, "incorrect", h.Results[0].Verdict)
 		require.Equal(t, "gpt-6.2-sol", h.Results[0].FingerprintModel)
 		require.Equal(t, admin, h.Results[1].Reason == "library_unavailable")
 		require.Equal(t, "insufficient_sample", h.Results[2].Reason)
+		require.Equal(t, "correct", h.Results[3].Verdict)
+		require.Equal(t, "gpt-6.2-astra", h.Results[3].FingerprintModel)
 	}
 }
