@@ -82,7 +82,19 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 	exec("UPDATE users SET balance=1 WHERE id=$1", owner.ID)
 	require.ErrorIs(t, store.ReserveProject(ctx, pk, "insufficient-owner", 5, time.Minute), workspace.ErrWallet)
 	exec("UPDATE users SET balance=10 WHERE id=$1", owner.ID)
+	available, err := store.ProjectPaymentAvailable(ctx, pk)
+	require.NoError(t, err)
+	require.Equal(t, 13.0, available, "project-first key may use the member allowance plus personal funds")
+	projectOnlyFunds, err := store.ProjectAvailable(ctx, pk)
+	require.NoError(t, err)
+	require.Equal(t, 3.0, projectOnlyFunds, "project display still excludes personal funds")
 	require.NoError(t, store.ReserveProject(ctx, pk, "split", 5, time.Minute))
+	available, err = store.ProjectPaymentAvailable(ctx, pk)
+	require.NoError(t, err)
+	require.Equal(t, 8.0, available, "the in-flight split already holds 3 project and 2 personal")
+	personalFunds, err := store.OrdinaryPaymentAvailable(ctx, member.ID)
+	require.NoError(t, err)
+	require.Equal(t, 8.0, personalFunds, "an ordinary key must also respect personal holds")
 	settle := func(t *testing.T, id string, amount float64) workspace.ProjectPayment {
 		t.Helper()
 		tx, err := db.BeginTx(ctx, nil)
@@ -114,6 +126,9 @@ func TestIndependentProjectMemberPaymentsAndPrivacy(t *testing.T) {
 	onlyKey, err := keys.Create(ctx, member.ID, service.CreateAPIKeyRequest{Name: "project only", GroupID: &group.ID, BillingMode: workspace.BillingProjectOnly, WorkspaceID: &w.ID})
 	require.NoError(t, err)
 	pk.KeyID = onlyKey.ID
+	available, err = store.ProjectPaymentAvailable(ctx, pk)
+	require.NoError(t, err)
+	require.Zero(t, available, "project-only key cannot draw from the member wallet")
 	require.Error(t, store.ReserveProject(ctx, pk, "project-only-exhausted", 1, time.Minute))
 	pk.Mode = workspace.BillingProjectFirst
 	pk.KeyID = key.ID
