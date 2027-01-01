@@ -4,10 +4,15 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/workspace"
 	"github.com/google/uuid"
@@ -15,9 +20,24 @@ import (
 )
 
 func TestGroupRebateEndToEnd(t *testing.T) {
-	ctx := context.Background()
-	client := testEntClient(t)
-	db := integrationDB
+	// Settlement commits across independent connections, so isolate all fixtures.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	const databaseName = "group_rebate_integration_test"
+	_, err := integrationDB.ExecContext(ctx, "CREATE DATABASE "+databaseName)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(context.Background(), "DROP DATABASE "+databaseName)
+		require.NoError(t, err)
+	})
+	dsn, err := url.Parse(integrationDSN)
+	require.NoError(t, err)
+	dsn.Path = "/" + databaseName
+	db, err := sql.Open("postgres", dsn.String())
+	require.NoError(t, err)
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	require.NoError(t, ApplyMigrations(ctx, db))
 	s := service.NewGroupRebateService(db, nil, nil, nil, nil)
 	repo := NewUsageBillingRepository(client, db)
 	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@qq.com", Balance: 100})
@@ -27,11 +47,6 @@ func TestGroupRebateEndToEnd(t *testing.T) {
 	input := service.GroupRebateInput{GroupID: group.ID, Percent: 12.5, EndsAt: time.Now().Add(time.Hour).Truncate(time.Microsecond)}
 	id, err := s.Create(ctx, input)
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, _ = db.Exec("DELETE FROM group_rebate_totals WHERE campaign_id=$1", id)
-		_, _ = db.Exec("DELETE FROM group_rebate_campaigns WHERE group_id=$1", group.ID)
-		_, _ = db.Exec("DELETE FROM redeem_codes WHERE used_by IN ($1,$2)", user.ID, owner.ID)
-	})
 	_, err = s.Create(ctx, input)
 	require.Error(t, err)
 	require.Error(t, s.Cancel(ctx, id))
