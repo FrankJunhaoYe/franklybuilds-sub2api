@@ -32,6 +32,9 @@ func RegisterAdminRoutes(
 	admin.Use(middleware.AdminComplianceGuard(settingService))
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
+	if h.Admin.GroupRebate != nil {
+		h.Admin.GroupRebate.Register(admin.Group("/group-rebates"))
+	}
 	if h.Workspace != nil {
 		h.Workspace.RegisterAdmin(admin.Group("/research-workspaces"))
 	}

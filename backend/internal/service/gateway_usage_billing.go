@@ -372,6 +372,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 
 	cmd := &UsageBillingCommand{
 		RequestID:          requestID,
+		GroupID:            valueOrZero(p.APIKey.GroupID),
 		APIKeyID:           p.APIKey.ID,
 		UserID:             p.User.ID,
 		AccountID:          p.Account.ID,

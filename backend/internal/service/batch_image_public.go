@@ -264,6 +264,7 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	job, err := s.Repo.CreateBatchImageJob(ctx, CreateBatchImageJobParams{
 		BatchID:                 batchID,
 		UserID:                  owner.UserID,
+		RebateGroupID:           owner.GroupID,
 		APIKeyID:                &apiKeyID,
 		AccountID:               &accountID,
 		Provider:                provider.Name(),

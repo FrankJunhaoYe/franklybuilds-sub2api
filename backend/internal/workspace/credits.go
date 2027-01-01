@@ -376,41 +376,41 @@ type Settlement struct {
 	ImageCount          int
 }
 
-// Settle applies the workspace debit in the existing idempotent billing transaction.
+// Settle applies the workspace debit in the existing idempotent billing transaction and returns the actual amount paid.
 // A request's final cost may exceed its estimate. The site absorbs any unfunded remainder.
-func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, bool, error) {
+func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, float64, error) {
 	id, err := memberWorkspace(ctx, tx, charge.UserID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, ErrInactive
+		return 0, 0, ErrInactive
 	}
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
 	ownerID, err := lockOwnerWallet(ctx, tx, id)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
 	p := currentPeriods()
 	if err := refreshGrants(ctx, tx, id, p); err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
 	_, allowance, err := scanAllowance(tx.QueryRowContext(ctx, allowanceQuery, id, charge.UserID, p.monthAt, p.weekAt, p.month, p.day))
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
 	holds, err := readReservations(ctx, tx, ownerID, charge.UserID, charge.ReservationID, p.now)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
 	if err := addProjectHoldsToLegacy(ctx, tx, ownerID, &holds); err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
 	quoted := decimal.NewFromFloat(charge.Amount)
 	debit := decimal.Min(quoted, allowance.availableAfterReservations(holds))
 	if debit.IsPositive() {
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2`,
 			debit, ownerID); err != nil {
-			return 0, false, err
+			return 0, 0, err
 		}
 	}
 	base := decimal.Min(debit, decimal.NewFromFloat(allowance.Base))
@@ -430,7 +430,7 @@ func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, bool, er
 			FROM ranked r WHERE a.id = r.id AND r.earlier < $4::numeric
 		`, charge.UserID, p.month, p.day, project, id)
 		if err != nil {
-			return 0, false, err
+			return 0, 0, err
 		}
 	}
 	_, err = tx.ExecContext(ctx, `
@@ -441,18 +441,18 @@ func Settle(ctx context.Context, tx *sql.Tx, charge Settlement) (int64, bool, er
 	`, id, charge.UserID, charge.APIKeyID, charge.Model, charge.RequestID, base, project, quoted, p.now,
 		charge.InputTokens, charge.OutputTokens, charge.CacheCreationTokens, charge.CacheReadTokens, charge.ImageCount)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
 	if charge.ReservationID != "" {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM research_reservations WHERE user_id = $1 AND id = $2`,
 			charge.UserID, charge.ReservationID); err != nil {
-			return 0, false, err
+			return 0, 0, err
 		}
 	}
 	if !debit.IsPositive() {
 		ownerID = 0
 	}
-	return ownerID, debit.Equal(quoted), nil
+	return ownerID, debit.InexactFloat64(), nil
 }
 
 var ErrUnpriced = infraerrors.BadRequest("WORKSPACE_UNPRICED", "暂时无法预估该请求的额度")

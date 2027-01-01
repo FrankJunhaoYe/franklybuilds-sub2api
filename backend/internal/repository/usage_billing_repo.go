@@ -192,7 +192,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 		result.WorkspaceBalanceOwnerID, result.NewBalance, result.ProjectPayment = ownerID, newPersonal, &projectPayment
 	} else if cmd.WorkspaceMember {
-		ownerID, sufficient, err := workspace.Settle(ctx, tx, workspace.Settlement{
+		ownerID, paid, err := workspace.Settle(ctx, tx, workspace.Settlement{
 			UserID: cmd.UserID, APIKeyID: cmd.APIKeyID, Model: cmd.Model,
 			RequestID: cmd.RequestID, Amount: cmd.BalanceCost, ReservationID: cmd.WorkspaceReservationID,
 			InputTokens: cmd.InputTokens, OutputTokens: cmd.OutputTokens,
@@ -203,7 +203,10 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 			return err
 		}
 		result.WorkspaceBalanceOwnerID = ownerID
-		result.BalanceOverdrafted = !sufficient
+		result.BalanceOverdrafted = paid < cmd.BalanceCost
+		if err := accrueGroupRebate(ctx, tx, cmd.GroupID, ownerID, usageBillingAmount(paid)); err != nil {
+			return err
+		}
 	} else if cmd.SharedWalletReservationID != "" && cmd.BalanceCost > 0 {
 		balance, paid, sufficient, err := workspace.DebitProjectWalletPersonal(ctx, tx, cmd.UserID, cmd.SharedWalletReservationID, cmd.BalanceCost)
 		if err != nil {
@@ -212,6 +215,16 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		result.NewBalance, result.SharedWalletDebit, result.BalanceOverdrafted = &balance, &paid, !sufficient
 	} else if cmd.BalanceCost > 0 {
 		if err := debitOrdinaryUsageBalance(ctx, tx, cmd.UserID, cmd.BalanceCost, result); err != nil {
+			return err
+		}
+	}
+
+	if p := result.ProjectPayment; p != nil {
+		if err := accrueSplitRebate(ctx, tx, cmd.GroupID, result.WorkspaceBalanceOwnerID, usageBillingAmount(p.ProjectPaid), cmd.UserID, usageBillingAmount(p.PersonalPaid)); err != nil {
+			return err
+		}
+	} else if !cmd.WorkspaceMember && cmd.BalanceCost > 0 {
+		if err := accrueGroupRebate(ctx, tx, cmd.GroupID, cmd.UserID, fundedUsageAmount(cmd, result)); err != nil {
 			return err
 		}
 	}
@@ -391,6 +404,9 @@ func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 		RETURNING balance, frozen_balance
 	`, cmd.HoldAmount, cmd.ActualAmount, cmd.UserID).Scan(&balance, &frozen)
 	if err == nil {
+		if err := accrueGroupRebate(ctx, tx, cmd.GroupID, cmd.UserID, usageBillingAmount(cmd.ActualAmount).Round(8)); err != nil {
+			return nil, err
+		}
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {

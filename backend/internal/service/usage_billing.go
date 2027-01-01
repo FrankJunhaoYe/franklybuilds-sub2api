@@ -18,6 +18,7 @@ var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerpri
 
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
+	GroupID                   int64 // Group at the time of use, independent of later key changes.
 	RequestID                 string
 	APIKeyID                  int64
 	RequestFingerprint        string
@@ -185,6 +186,7 @@ type UsageBillingApplyResult struct {
 
 // BatchImageBalanceHoldCommand describes an idempotent balance hold operation.
 type BatchImageBalanceHoldCommand struct {
+	GroupID            int64 // Group at the time of use, independent of later key changes.
 	RequestID          string
 	APIKeyID           int64
 	RequestFingerprint string
