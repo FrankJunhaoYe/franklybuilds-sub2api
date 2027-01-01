@@ -40,6 +40,7 @@ func profitAuthTestAPIKey() *APIKey {
 			PeakRateEnabled:      false,
 			ProfitControlEnabled: true,
 			ProfitMinMargin:      0.2,
+			MinimumBalance:       32.75,
 			ProfitSafetyBuffer:   0.05,
 			ImagePrice8K:         &price8K,
 		},
@@ -67,6 +68,7 @@ func TestAPIKeyAuthSnapshotProfitControlRoundtrip(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, used)
 	require.NotNil(t, materialized.Group)
+	require.Equal(t, 32.75, materialized.Group.MinimumBalance)
 	require.True(t, materialized.Group.Hydrated)
 	require.True(t, materialized.Group.ProfitControlEnabled)
 	require.InDelta(t, 0.2, materialized.Group.ProfitMinMargin, 1e-12)

@@ -926,6 +926,8 @@ export default {
         rateMultiplierHint: '1.0 = standard rate, 0.5 = half price, 2.0 = double',
         rpmLimit: 'Requests Per Minute (RPM)',
         rpmLimitPlaceholder: '0 = unlimited',
+        minimumBalance: 'Minimum available balance',
+        minimumBalanceHint: 'Requests require at least this much available balance. Set to 0 to disable. No extra charge applies.',
         rpmLimitHint: 'Max requests per minute for each user in this group; 0 = unlimited. Once set, it takes over per-user rate limiting in this group (overrides the user-level rpm_limit fallback).',
         maxReasoningEffort: 'Max reasoning effort',
         maxReasoningEffortUnlimited: 'Unlimited (follow request)',

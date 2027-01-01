@@ -27,6 +27,7 @@ func TestGetByKeyForAuthCarriesProfitControlProjection(t *testing.T) {
 		RateMultiplier:       0.06,
 		ProfitControlEnabled: true,
 		ProfitMinMargin:      0.2,
+		MinimumBalance:       32.75,
 		ProfitSafetyBuffer:   0.05,
 		RequirePrivacySet:    true,
 	})
@@ -53,6 +54,7 @@ func TestGetByKeyForAuthCarriesProfitControlProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got.Group, "认证查询必须带出分组")
 
+	require.Equal(t, 32.75, got.Group.MinimumBalance)
 	require.Equal(t, service.PlatformOpenAI, got.Group.Platform)
 	require.InDelta(t, 0.06, got.Group.RateMultiplier, 1e-9)
 	require.True(t, got.Group.ProfitControlEnabled, "profit_control_enabled 必须进入认证投影（投影漏列会让门静默失效）")

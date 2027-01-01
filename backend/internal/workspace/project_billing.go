@@ -61,6 +61,15 @@ func (s *Store) ProjectPricing(ctx context.Context, key ProjectKey) (ProjectPric
 }
 
 func (s *Store) ProjectAvailable(ctx context.Context, key ProjectKey) (float64, error) {
+	return s.projectAvailable(ctx, key, false)
+}
+
+// ProjectPaymentAvailable includes the personal fallback only for project-first keys.
+func (s *Store) ProjectPaymentAvailable(ctx context.Context, key ProjectKey) (float64, error) {
+	return s.projectAvailable(ctx, key, key.Mode == BillingProjectFirst)
+}
+
+func (s *Store) projectAvailable(ctx context.Context, key ProjectKey, includePersonal bool) (float64, error) {
 	var amount float64
 	err := s.mutate(ctx, func(tx *sql.Tx) error {
 		var locked int64
@@ -90,7 +99,19 @@ func (s *Store) ProjectAvailable(ctx context.Context, key ProjectKey) (float64, 
 		if err != nil {
 			return err
 		}
-		amount, _ = decimal.Min(entitlement, spendable).Float64()
+		available := decimal.Min(entitlement, spendable)
+		if includePersonal {
+			if ownerID == key.UserID {
+				available = spendable
+			} else {
+				personal, err := spendableProjectWallet(ctx, tx, key.UserID, key.UserID, "", wallets.personal)
+				if err != nil {
+					return err
+				}
+				available = available.Add(personal)
+			}
+		}
+		amount, _ = available.Float64()
 		return nil
 	})
 	return amount, err
@@ -151,6 +172,15 @@ func ProjectWalletFunds(ctx context.Context, tx *sql.Tx, userID int64) (balance,
 	return balance, held, err
 }
 
+// OrdinaryPaymentAvailable always reads the wallet, even without pending holds.
+func (s *Store) OrdinaryPaymentAvailable(ctx context.Context, userID int64) (float64, error) {
+	held, err := PendingProjectWallet(ctx, s.db, userID, "")
+	if err != nil {
+		return 0, err
+	}
+	return s.ordinaryBalanceAfterHolds(ctx, userID, held)
+}
+
 // AvailableOrdinaryBalance reports cash outside live project holds. A wallet
 // with no shared holds can continue to use the ordinary balance cache.
 func (s *Store) AvailableOrdinaryBalance(ctx context.Context, userID int64) (float64, bool, error) {
@@ -158,12 +188,17 @@ func (s *Store) AvailableOrdinaryBalance(ctx context.Context, userID int64) (flo
 	if err != nil || !held.IsPositive() {
 		return 0, false, err
 	}
+	amount, err := s.ordinaryBalanceAfterHolds(ctx, userID, held)
+	return amount, true, err
+}
+
+func (s *Store) ordinaryBalanceAfterHolds(ctx context.Context, userID int64, held decimal.Decimal) (float64, error) {
 	var balance decimal.Decimal
 	if err := s.db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1 AND deleted_at IS NULL`, userID).Scan(&balance); err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	available, _ := decimal.Max(decimal.Zero, balance.Sub(held)).Float64()
-	return available, true, nil
+	return available, nil
 }
 
 func addProjectHoldsToLegacy(ctx context.Context, tx *sql.Tx, ownerID int64, holds *reservations) error {

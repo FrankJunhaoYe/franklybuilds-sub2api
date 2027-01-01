@@ -332,6 +332,7 @@ func TestAPIContracts(t *testing.T) {
 						Status:               service.StatusActive,
 						SubscriptionType:     service.SubscriptionTypeStandard,
 						ProfitControlEnabled: true,
+						MinimumBalance:       12.75,
 						ProfitMinMargin:      0.3,
 						ProfitSafetyBuffer:   0.05,
 						ModelRoutingEnabled:  true,
@@ -400,6 +401,7 @@ func TestAPIContracts(t *testing.T) {
 						"max_reasoning_effort": "",
 						"max_reasoning_effort_over_limit": "",
 						"reasoning_effort_mappings": null,
+						"minimum_balance": 12.75,
 						"rpm_limit": 0,
 						"created_at": "2025-01-02T03:04:05Z",
 						"updated_at": "2025-01-02T03:04:05Z"
