@@ -97,6 +97,7 @@ func mustCreateGroup(t *testing.T, client *dbent.Client, g *service.Group) *serv
 		SetCodexModelsManifestConfig(g.CodexModelsManifestConfig).
 		SetProfitControlEnabled(g.ProfitControlEnabled).
 		SetProfitMinMargin(g.ProfitMinMargin).
+		SetMinimumBalance(g.MinimumBalance).
 		SetProfitSafetyBuffer(g.ProfitSafetyBuffer).
 		SetRequirePrivacySet(g.RequirePrivacySet)
 	if g.Description != "" {

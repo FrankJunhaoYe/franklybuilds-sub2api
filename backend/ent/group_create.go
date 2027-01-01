@@ -864,6 +864,20 @@ func (_c *GroupCreate) SetNillableCodexModelsManifestConfig(v *domain.GroupCodex
 	return _c
 }
 
+// SetMinimumBalance sets the "minimum_balance" field.
+func (_c *GroupCreate) SetMinimumBalance(v float64) *GroupCreate {
+	_c.mutation.SetMinimumBalance(v)
+	return _c
+}
+
+// SetNillableMinimumBalance sets the "minimum_balance" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableMinimumBalance(v *float64) *GroupCreate {
+	if v != nil {
+		_c.SetMinimumBalance(*v)
+	}
+	return _c
+}
+
 // SetRpmLimit sets the "rpm_limit" field.
 func (_c *GroupCreate) SetRpmLimit(v int) *GroupCreate {
 	_c.mutation.SetRpmLimit(v)
@@ -1243,6 +1257,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultCodexModelsManifestConfig
 		_c.mutation.SetCodexModelsManifestConfig(v)
 	}
+	if _, ok := _c.mutation.MinimumBalance(); !ok {
+		v := group.DefaultMinimumBalance
+		_c.mutation.SetMinimumBalance(v)
+	}
 	if _, ok := _c.mutation.RpmLimit(); !ok {
 		v := group.DefaultRpmLimit
 		_c.mutation.SetRpmLimit(v)
@@ -1455,6 +1473,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.CodexModelsManifestConfig(); !ok {
 		return &ValidationError{Name: "codex_models_manifest_config", err: errors.New(`ent: missing required field "Group.codex_models_manifest_config"`)}
+	}
+	if _, ok := _c.mutation.MinimumBalance(); !ok {
+		return &ValidationError{Name: "minimum_balance", err: errors.New(`ent: missing required field "Group.minimum_balance"`)}
 	}
 	if _, ok := _c.mutation.RpmLimit(); !ok {
 		return &ValidationError{Name: "rpm_limit", err: errors.New(`ent: missing required field "Group.rpm_limit"`)}
@@ -1765,6 +1786,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.CodexModelsManifestConfig(); ok {
 		_spec.SetField(group.FieldCodexModelsManifestConfig, field.TypeJSON, value)
 		_node.CodexModelsManifestConfig = value
+	}
+	if value, ok := _c.mutation.MinimumBalance(); ok {
+		_spec.SetField(group.FieldMinimumBalance, field.TypeFloat64, value)
+		_node.MinimumBalance = value
 	}
 	if value, ok := _c.mutation.RpmLimit(); ok {
 		_spec.SetField(group.FieldRpmLimit, field.TypeInt, value)
@@ -2961,6 +2986,24 @@ func (u *GroupUpsert) SetCodexModelsManifestConfig(v domain.GroupCodexModelsMani
 // UpdateCodexModelsManifestConfig sets the "codex_models_manifest_config" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateCodexModelsManifestConfig() *GroupUpsert {
 	u.SetExcluded(group.FieldCodexModelsManifestConfig)
+	return u
+}
+
+// SetMinimumBalance sets the "minimum_balance" field.
+func (u *GroupUpsert) SetMinimumBalance(v float64) *GroupUpsert {
+	u.Set(group.FieldMinimumBalance, v)
+	return u
+}
+
+// UpdateMinimumBalance sets the "minimum_balance" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateMinimumBalance() *GroupUpsert {
+	u.SetExcluded(group.FieldMinimumBalance)
+	return u
+}
+
+// AddMinimumBalance adds v to the "minimum_balance" field.
+func (u *GroupUpsert) AddMinimumBalance(v float64) *GroupUpsert {
+	u.Add(group.FieldMinimumBalance, v)
 	return u
 }
 
@@ -4294,6 +4337,27 @@ func (u *GroupUpsertOne) SetCodexModelsManifestConfig(v domain.GroupCodexModelsM
 func (u *GroupUpsertOne) UpdateCodexModelsManifestConfig() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateCodexModelsManifestConfig()
+	})
+}
+
+// SetMinimumBalance sets the "minimum_balance" field.
+func (u *GroupUpsertOne) SetMinimumBalance(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMinimumBalance(v)
+	})
+}
+
+// AddMinimumBalance adds v to the "minimum_balance" field.
+func (u *GroupUpsertOne) AddMinimumBalance(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddMinimumBalance(v)
+	})
+}
+
+// UpdateMinimumBalance sets the "minimum_balance" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateMinimumBalance() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMinimumBalance()
 	})
 }
 
@@ -5810,6 +5874,27 @@ func (u *GroupUpsertBulk) SetCodexModelsManifestConfig(v domain.GroupCodexModels
 func (u *GroupUpsertBulk) UpdateCodexModelsManifestConfig() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateCodexModelsManifestConfig()
+	})
+}
+
+// SetMinimumBalance sets the "minimum_balance" field.
+func (u *GroupUpsertBulk) SetMinimumBalance(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMinimumBalance(v)
+	})
+}
+
+// AddMinimumBalance adds v to the "minimum_balance" field.
+func (u *GroupUpsertBulk) AddMinimumBalance(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddMinimumBalance(v)
+	})
+}
+
+// UpdateMinimumBalance sets the "minimum_balance" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateMinimumBalance() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMinimumBalance()
 	})
 }
 

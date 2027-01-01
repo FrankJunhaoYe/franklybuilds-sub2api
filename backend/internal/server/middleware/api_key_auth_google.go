@@ -193,6 +193,12 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
+		if err := apiKeyService.CheckGroupMinimumBalance(c.Request.Context(), apiKey); err != nil {
+			status, detail := infraerrors.ToHTTP(err)
+			abortWithGoogleError(c, status, detail.Message)
+			return
+		}
+
 		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 		if isSubscriptionType && subscriptionService != nil {
 			subscription, err := subscriptionService.GetActiveSubscription(

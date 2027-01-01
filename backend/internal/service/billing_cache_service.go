@@ -757,6 +757,10 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 		return ErrBillingServiceUnavailable
 	}
 
+	if err := s.CheckGroupMinimumBalance(ctx, user, apiKey, group); err != nil {
+		return err
+	}
+
 	// 判断计费模式
 	isSubscriptionMode := group != nil && group.IsSubscriptionType() && subscription != nil
 

@@ -617,6 +617,24 @@
           <p class="input-hint">{{ t("admin.groups.rateMultiplierHint") }}</p>
         </div>
         <div>
+          <label class="input-label" for="create-group-minimum-balance">
+            {{ t("admin.groups.form.minimumBalance") }}
+          </label>
+          <input
+            id="create-group-minimum-balance"
+            v-model.number="createForm.minimum_balance"
+            type="number"
+            min="0"
+            step="0.00000001"
+            required
+            class="input"
+            aria-describedby="create-group-minimum-balance-hint"
+          />
+          <p id="create-group-minimum-balance-hint" class="input-hint">
+            {{ t("admin.groups.form.minimumBalanceHint") }}
+          </p>
+        </div>
+        <div>
           <label class="input-label">{{ t("admin.groups.form.rpmLimit") }}</label>
           <input
             v-model.number="createForm.rpm_limit"
@@ -2220,6 +2238,24 @@
             class="input"
             data-tour="group-form-multiplier"
           />
+        </div>
+        <div>
+          <label class="input-label" for="edit-group-minimum-balance">
+            {{ t("admin.groups.form.minimumBalance") }}
+          </label>
+          <input
+            id="edit-group-minimum-balance"
+            v-model.number="editForm.minimum_balance"
+            type="number"
+            min="0"
+            step="0.00000001"
+            required
+            class="input"
+            aria-describedby="edit-group-minimum-balance-hint"
+          />
+          <p id="edit-group-minimum-balance-hint" class="input-hint">
+            {{ t("admin.groups.form.minimumBalanceHint") }}
+          </p>
         </div>
         <div>
           <label class="input-label">{{ t("admin.groups.form.rpmLimit") }}</label>
@@ -4968,6 +5004,7 @@ const createForm = reactive({
   // 从分组复制账号
   copy_accounts_from_group_ids: [] as number[],
   // 分组级 RPM 限制（每用户每分钟最大请求数；0 = 不限制）
+  minimum_balance: 0,
   rpm_limit: 0 as number,
   max_reasoning_effort: "",
   max_reasoning_effort_over_limit: reasoningEffortOverLimitDowngrade,
@@ -5338,6 +5375,7 @@ const editForm = reactive({
   // 从分组复制账号
   copy_accounts_from_group_ids: [] as number[],
   // 分组级 RPM 限制（每用户每分钟最大请求数；0 = 不限制）
+  minimum_balance: 0,
   rpm_limit: 0 as number,
   max_reasoning_effort: "",
   max_reasoning_effort_over_limit: reasoningEffortOverLimitDowngrade,
@@ -5804,6 +5842,7 @@ const closeCreateModal = () => {
   createForm.supported_model_scopes = ["claude", "gemini_text", "gemini_image"];
   createForm.mcp_xml_inject = true;
   createForm.copy_accounts_from_group_ids = [];
+  createForm.minimum_balance = 0;
   createForm.rpm_limit = 0;
   createForm.max_reasoning_effort = "";
   createForm.max_reasoning_effort_over_limit = reasoningEffortOverLimitDowngrade;
@@ -6126,6 +6165,7 @@ const handleEdit = async (group: AdminGroup) => {
   ];
   editForm.mcp_xml_inject = group.mcp_xml_inject ?? true;
   editForm.copy_accounts_from_group_ids = []; // 复制账号字段每次编辑时重置为空
+  editForm.minimum_balance = group.minimum_balance ?? 0;
   editForm.rpm_limit = group.rpm_limit ?? 0;
   editForm.max_reasoning_effort = normalizeReasoningEffortForPlatform(
     group.platform,

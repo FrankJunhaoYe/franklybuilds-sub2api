@@ -247,6 +247,18 @@ describe("GroupsView OpenAI forced service tier", () => {
     updateGroup.mockResolvedValue({});
   });
 
+  it("loads the group balance floor and can disable it without changing the rate", async () => {
+    const wrapper = await openEditDialog({ ...sourceGroup, minimum_balance: 27.5 });
+    const field = wrapper.get<HTMLInputElement>("#edit-group-minimum-balance");
+    expect(field.element.value).toBe("27.5");
+    await field.setValue("0");
+    expect(await submit(wrapper)).toMatchObject({
+      minimum_balance: 0,
+      rate_multiplier: sourceGroup.rate_multiplier,
+    });
+    wrapper.unmount();
+  });
+
   it("shows both switches off for a group that follows the client", async () => {
     const wrapper = await openEditDialog(sourceGroup);
 

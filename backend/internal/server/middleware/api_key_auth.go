@@ -267,6 +267,12 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				return
 			}
 
+			if err := apiKeyService.CheckGroupMinimumBalance(c.Request.Context(), apiKey); err != nil {
+				status, detail := infraerrors.ToHTTP(err)
+				AbortWithError(c, status, detail.Reason, detail.Message)
+				return
+			}
+
 			// 订阅模式：验证订阅限额
 			if subscription != nil {
 				needsMaintenance, validateErr := subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)

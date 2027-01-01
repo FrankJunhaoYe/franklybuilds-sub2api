@@ -1162,6 +1162,27 @@ func (_u *GroupUpdate) SetNillableCodexModelsManifestConfig(v *domain.GroupCodex
 	return _u
 }
 
+// SetMinimumBalance sets the "minimum_balance" field.
+func (_u *GroupUpdate) SetMinimumBalance(v float64) *GroupUpdate {
+	_u.mutation.ResetMinimumBalance()
+	_u.mutation.SetMinimumBalance(v)
+	return _u
+}
+
+// SetNillableMinimumBalance sets the "minimum_balance" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableMinimumBalance(v *float64) *GroupUpdate {
+	if v != nil {
+		_u.SetMinimumBalance(*v)
+	}
+	return _u
+}
+
+// AddMinimumBalance adds value to the "minimum_balance" field.
+func (_u *GroupUpdate) AddMinimumBalance(v float64) *GroupUpdate {
+	_u.mutation.AddMinimumBalance(v)
+	return _u
+}
+
 // SetRpmLimit sets the "rpm_limit" field.
 func (_u *GroupUpdate) SetRpmLimit(v int) *GroupUpdate {
 	_u.mutation.ResetRpmLimit()
@@ -1960,6 +1981,12 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.CodexModelsManifestConfig(); ok {
 		_spec.SetField(group.FieldCodexModelsManifestConfig, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.MinimumBalance(); ok {
+		_spec.SetField(group.FieldMinimumBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedMinimumBalance(); ok {
+		_spec.AddField(group.FieldMinimumBalance, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.RpmLimit(); ok {
 		_spec.SetField(group.FieldRpmLimit, field.TypeInt, value)
@@ -3435,6 +3462,27 @@ func (_u *GroupUpdateOne) SetNillableCodexModelsManifestConfig(v *domain.GroupCo
 	return _u
 }
 
+// SetMinimumBalance sets the "minimum_balance" field.
+func (_u *GroupUpdateOne) SetMinimumBalance(v float64) *GroupUpdateOne {
+	_u.mutation.ResetMinimumBalance()
+	_u.mutation.SetMinimumBalance(v)
+	return _u
+}
+
+// SetNillableMinimumBalance sets the "minimum_balance" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableMinimumBalance(v *float64) *GroupUpdateOne {
+	if v != nil {
+		_u.SetMinimumBalance(*v)
+	}
+	return _u
+}
+
+// AddMinimumBalance adds value to the "minimum_balance" field.
+func (_u *GroupUpdateOne) AddMinimumBalance(v float64) *GroupUpdateOne {
+	_u.mutation.AddMinimumBalance(v)
+	return _u
+}
+
 // SetRpmLimit sets the "rpm_limit" field.
 func (_u *GroupUpdateOne) SetRpmLimit(v int) *GroupUpdateOne {
 	_u.mutation.ResetRpmLimit()
@@ -4263,6 +4311,12 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.CodexModelsManifestConfig(); ok {
 		_spec.SetField(group.FieldCodexModelsManifestConfig, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.MinimumBalance(); ok {
+		_spec.SetField(group.FieldMinimumBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedMinimumBalance(); ok {
+		_spec.AddField(group.FieldMinimumBalance, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.RpmLimit(); ok {
 		_spec.SetField(group.FieldRpmLimit, field.TypeInt, value)

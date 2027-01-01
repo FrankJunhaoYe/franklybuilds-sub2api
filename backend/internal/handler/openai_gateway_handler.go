@@ -2913,14 +2913,14 @@ type openAIWSTurnAPIKeyLookup interface {
 // 在客户端重连前一直按旧价计费、按旧售价过利润门，而 HTTP 请求每次都经认证缓存
 // 取快照，缓存失效后即生效。
 //
-// 因此后续 turn 在 BeforeTurn（与 HTTP 请求进入认证中间件同位）经同一认证缓存
+// 因此后续 turn 在 BeforeRequest（与 HTTP 请求进入认证中间件同位）经同一认证缓存
 // 重取快照，只采用其中的分组，作为该 turn 利润门准入与用量计费共同的分组；用户、
 // Key 限额、订阅仍沿用建连快照。只在同一把 Key、同一分组且平台与订阅类型未变时
 // 采用：Key 换组或分组改平台/订阅类型不是调价，该连接按建连分组调度，继续按建连
 // 快照计费；重取失败同样保留建连快照，不断连。
 //
-// 首轮沿用刚经认证中间件取得的建连快照；没有经过 BeforeTurn 的 turn 回退建连
-// 快照。只保留当前与上一个 turn：下一 turn 的 BeforeTurn 先于上一 turn 的
+// 首轮沿用刚经认证中间件取得的建连快照；没有经过 BeforeRequest 的 turn 回退建连
+// 快照。只保留当前与上一个 turn：下一 turn 的 BeforeRequest 先于上一 turn 的
 // AfterTurn 执行时，上一 turn 仍取到自己的快照。
 type openAIWSTurnBillingAPIKeys struct {
 	mu   sync.Mutex
@@ -3882,7 +3882,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// turn 级定价：首轮回退到 TurnStarted 的所属 turn 时刻；后续 turn 由
 		// BeforeTurn 重新冻结 pricingAt 并按最新门复核当前账号。
 		var turnPricing openAIWSTurnPricing
-		// 后续 turn 的计费分组同样在 BeforeTurn 经认证缓存重取，使分组调价对
+		// 后续 turn 的计费分组在 BeforeRequest 经认证缓存重取，使分组调价对
 		// 已打开的连接生效。
 		var turnBillingAPIKeys openAIWSTurnBillingAPIKeys
 		// Passthrough ingress does not invoke BeforeTurn for the first frame.
@@ -3938,6 +3938,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if field, conflict := requestmodel.ConflictingField("application/json", payload); conflict {
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
+				}
+				// Refresh the group before this turn reserves any project funds.
+				turnBillingAPIKeys.begin(wsAttemptCtx, h.apiKeyService, turn, apiKey)
+				turnKey := turnBillingAPIKeys.forTurn(turn, apiKey)
+				if err := h.billingCacheService.CheckGroupMinimumBalance(ctx, turnKey.User, turnKey, turnKey.Group); err != nil {
+					_, _, message, _ := billingErrorDetails(err)
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, err)
 				}
 				if decision := h.checkSecurityAuditStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn"); decision != nil && !decision.AllowNextStage {
 					writeSecurityAuditWSError(ctx, wsConn, decision)
@@ -3999,7 +4006,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 长连接跨峰谷/倍率刷新防护：每个 turn 按当前时刻重装门并复核
 				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
 				// 无法中途换号）。本 turn 的准入与计费共用同一 pricingAt。
-				turnBillingCtx := turnBillingAPIKeys.begin(wsAttemptCtx, h.apiKeyService, turn, apiKey)
+				turnBillingCtx := withOpenAIWSTurnBillingGroup(wsAttemptCtx, turnBillingAPIKeys.forTurn(turn, apiKey))
 				if value, ok := workspaceTurnHolds.Load(turn); ok {
 					if reservation, ok := value.(*service.InflightReservation); ok {
 						turnBillingCtx = service.WithInflightProjectPricing(turnBillingCtx, reservation)
