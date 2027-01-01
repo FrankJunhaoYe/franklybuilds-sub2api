@@ -901,6 +901,7 @@ var ProviderSet = wire.NewSet(
 	NewAccountService,
 	NewProxyService,
 	NewSupplierService,
+	NewGroupRebateService,
 	NewLotteryService,
 	ProvideRedeemService,
 	NewPromoService,

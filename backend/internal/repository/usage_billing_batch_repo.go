@@ -84,6 +84,17 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	if err := applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
 		return nil, err
 	}
+	byGroup := make(map[int64]decimal.Decimal)
+	for i, cmd := range cmds {
+		if applied[i] && cmd.GroupID > 0 && cmd.BalanceCost > 0 {
+			byGroup[cmd.GroupID] = byGroup[cmd.GroupID].Add(fundedUsageAmount(cmd, outcomes[i].Result))
+		}
+	}
+	for groupID, amount := range byGroup {
+		if err := accrueGroupRebate(ctx, tx, groupID, userID, amount); err != nil {
+			return nil, err
+		}
+	}
 	if err := applyUsageBillingBatchAPIKeys(ctx, tx, cmds, applied, outcomes); err != nil {
 		return nil, err
 	}

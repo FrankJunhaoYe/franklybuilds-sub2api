@@ -10,6 +10,7 @@ type AdminHandlers struct {
 	Supplier               *admin.SupplierHandler
 	Dashboard              *admin.DashboardHandler
 	User                   *admin.UserHandler
+	GroupRebate            *admin.GroupRebateHandler
 	Group                  *admin.GroupHandler
 	Account                *admin.AccountHandler
 	Announcement           *admin.AnnouncementHandler

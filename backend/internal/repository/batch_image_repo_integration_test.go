@@ -26,7 +26,9 @@ func TestBatchImageRepository_CreateJobAndDuplicates(t *testing.T) {
 	repo := newBatchImageRepositoryWithSQL(tx)
 	batchID := batchImageTestID(t, "create")
 
+	groupID := int64(123)
 	job, err := repo.CreateBatchImageJob(ctx, service.CreateBatchImageJobParams{
+		RebateGroupID: &groupID,
 		BatchID:       batchID,
 		UserID:        1001,
 		Provider:      service.BatchImageProviderGeminiAPI,
@@ -36,6 +38,7 @@ func TestBatchImageRepository_CreateJobAndDuplicates(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, batchID, job.BatchID)
+	require.Equal(t, &groupID, job.RebateGroupID)
 	require.Equal(t, service.BatchImageJobStatusCreated, job.Status)
 	require.Equal(t, "USD", job.Currency)
 

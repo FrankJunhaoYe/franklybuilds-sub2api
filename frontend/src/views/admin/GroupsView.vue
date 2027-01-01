@@ -95,6 +95,14 @@
             </div>
             <button
               v-if="!authStore.isSimpleMode"
+              class="btn btn-secondary"
+              @click="showRebates = true"
+            >
+              <Icon name="gift" size="md" class="mr-2" />
+              {{ t("admin.groups.rebate.title") }}
+            </button>
+            <button
+              v-if="!authStore.isSimpleMode"
               @click="openSortModal"
               class="btn btn-secondary"
               :title="t('admin.groups.sortOrder')"
@@ -4231,6 +4239,8 @@
       </template>
     </BaseDialog>
 
+    <GroupRebateDialog v-if="showRebates" @close="showRebates = false" />
+
     <!-- Group Rate Multipliers Modal -->
     <GroupRateMultipliersModal
       :show="showRateMultipliersModal"
@@ -4252,6 +4262,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import GroupRebateDialog from "@/components/admin/group/GroupRebateDialog.vue";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import { useOnboardingStore } from "@/stores/onboarding";
@@ -4825,6 +4836,7 @@ let liveCapabilityRequest: Promise<{
   supported: boolean;
   reason?: string;
 }> | null = null;
+const showRebates = ref(false);
 const showSortModal = ref(false);
 const submitting = ref(false);
 const sortSubmitting = ref(false);

@@ -15,6 +15,7 @@ func ProvideAdminHandlers(
 	supplierService *service.SupplierService,
 	dashboardHandler *admin.DashboardHandler,
 	userHandler *admin.UserHandler,
+	groupRebateHandler *admin.GroupRebateHandler,
 	groupHandler *admin.GroupHandler,
 	accountHandler *admin.AccountHandler,
 	announcementHandler *admin.AnnouncementHandler,
@@ -63,6 +64,7 @@ func ProvideAdminHandlers(
 		Supplier:               supplierHandler,
 		Dashboard:              dashboardHandler,
 		User:                   userHandler,
+		GroupRebate:            groupRebateHandler,
 		Group:                  groupHandler,
 		Account:                accountHandler,
 		Announcement:           announcementHandler,
@@ -276,6 +278,7 @@ var ProviderSet = wire.NewSet(
 	// Admin handlers
 	admin.NewDashboardHandler,
 	admin.NewUserHandler,
+	admin.NewGroupRebateHandler,
 	admin.NewGroupHandlerWithConfig,
 	admin.ProvideAccountHandler,
 	admin.NewAnnouncementHandler,
